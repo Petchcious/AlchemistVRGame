@@ -1,0 +1,35 @@
+# Unreal Engine build & cache artifacts
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+Build/
+Plugins/*/Binaries/
+Plugins/*/Intermediate/
+Plugins/*/Saved/
+
+# IDE & project generation files
+.vs/
+.idea/
+.vsconfig
+*.sln
+*.slnx
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+*.xcodeproj
+*.xcworkspace
+*.code-workspace
+
+# Per-user Unreal settings
+Config/DefaultEditorPerProjectUserSettings.ini
+
+# External / downloaded plugins (install separately per README.md)
+Plugins/MetaXR/
+Plugins/MetaXRInteraction/
+Plugins/EngineWire/
+
+# Local AI tool attachments
+.codex-attachments/
