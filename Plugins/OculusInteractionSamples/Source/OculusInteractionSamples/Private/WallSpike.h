@@ -32,12 +32,18 @@ class AWallSpike : public AActor
   static AWallSpike* CastFrom(AActor& Caster, const FHitResult& Surface, FVector Eye, FVector Look);
   virtual void Tick(float DeltaSeconds) override;
   void Shatter(const FHitResult& Hit, bool bSnapBlast = false);
+  // True from the moment the stones block until they shatter.
+  bool IsSolid() const;
+  // Centre line of the main stone. False until it is solid.
+  bool GetAxis(FVector& OutRoot, FVector& OutTip) const;
 
  private:
   UPROPERTY()
   TObjectPtr<UStaticMeshComponent> Crest;
   UPROPERTY()
   TObjectPtr<UStaticMeshComponent> Trail;
+  UPROPERTY()
+  TArray<TObjectPtr<UStaticMeshComponent>> Bolts;
   UPROPERTY()
   TArray<TObjectPtr<UStaticMeshComponent>> Spikes;
   UPROPERTY()
@@ -48,6 +54,9 @@ class AWallSpike : public AActor
   FVector Normal;
   FVector Strike;
   float Travel = 0.f;
+  float PillarPitch = 60.f;
+  TWeakObjectPtr<class APillarBurst> RiseFX;
+  int32 RiseBeats = 0;
   float Age = 0.f;
   float Reach = 0.f;
   float Extended = 0.f;

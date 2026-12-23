@@ -2,6 +2,7 @@
 #include "AlchemyBreak.h"
 #include "AlchemyWall.h"
 #include "FireSentry.h"
+#include "GloveFX.h"
 #include "InventoryComponent.h"
 #include "InventoryItemDefinition.h"
 #include "IsdkSamplePawnClass.h"
@@ -12,6 +13,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRingTest, "Alchemy.Inventory.Rings",
@@ -34,78 +36,198 @@ bool FRingTest::RunTest(const FString&)
   View->SetWorldLocation(FVector(0, 0, 165));
   View->RegisterComponent();
   auto* Bag = Player->FindComponentByClass<UInventoryComponent>();
-  const auto Ring = [](const TCHAR* Name)
-  {
-    return LoadObject<UInventoryItemDefinition>(nullptr, *FString::Printf(TEXT("/Game/Inventory/DA_Ring%s.DA_Ring%s"), Name, Name));
-  };
   const auto Count = [World](UClass* Class)
   {
     int32 Total = 0;
     for (TActorIterator<AActor> It(World, Class); It; ++It) ++Total;
     return Total;
   };
-  const auto Cast = [&](const FVector& Touch)
+  using Pose = AIsdkSamplePawnClass::ECastPose;
+  using Input = AIsdkSamplePawnClass::FCastHand;
+  Player->InitCastRings();
+  auto Color = [&](int32 Side)
   {
-    const FVector Clap(30, 0, 120), Idle(20, 60, 110);
-    Player->UpdateAlchemyHands({Clap, Clap}, {Clap, Clap}, {Clap, Clap});
-    Player->UpdateAlchemyHands({Idle, Touch}, {Idle, Touch}, {Idle, Touch});
+    auto* Mat = Cast<UMaterialInstanceDynamic>(Player->CastRings[Side]->GetMaterial(0));
+    FLinearColor Value = FLinearColor::Black;
+    TestTrue(TEXT("Circle accepts tint"),Mat && Mat->GetVectorParameterValue(FMaterialParameterInfo(TEXT("Color")),Value));
+    return Value;
   };
-  const FVector Spot(90, 0, -1);
-  TestEqual(TEXT("Room for three rings and sulfur"), Bag->GetSlots(EInventoryPocket::Pouch).Num(), 4);
-  Cast(Spot);
-  TestEqual(TEXT("No ring, no wall"), Count(AAlchemyWall::StaticClass()), 0);
-
-  auto* Create = Ring(TEXT("Create"));
-  auto* Destroy = Ring(TEXT("Destroy"));
-  auto* Attack = Ring(TEXT("Attack"));
-  if (TestNotNull(TEXT("Create ring"), Create) && TestNotNull(TEXT("Destroy ring"), Destroy) &&
-      TestNotNull(TEXT("Attack ring"), Attack))
+  Player->LoadStarterInventory();
+  TestEqual(TEXT("Sulfur pocket only"), Bag->GetSlots(EInventoryPocket::Pouch).Num(),1);
+  TestNull(TEXT("No ring required"),Bag->GetActiveCircle());
+  TestEqual(TEXT("Six sulfur"),Bag->CountOf(Player->Sulfur),6);
+  Bag->TakeOne(EInventoryPocket::Pouch,0);
+  Player->RefillSulfur(8.1f);
+  TestEqual(TEXT("Sulfur restocks"),Bag->CountOf(Player->Sulfur),6);
+  TestTrue(TEXT("Palm"),Player->ReadPose(FVector4(1.2,1.3,1.1,.9))==Pose::Create);
+  TestTrue(TEXT("Two fingers"),Player->ReadPose(FVector4(1.1,1.2,.5,.45))==Pose::Attack);
+  TestTrue(TEXT("Fist"),Player->ReadPose(FVector4(.6,.5,.6,.54))==Pose::Break);
+  TestTrue(TEXT("Index alone"),Player->ReadPose(FVector4(1,.5,.5,.5))==Pose::Point);
+  TestTrue(TEXT("Unknown pose is not a point"),Player->ReadPose(FVector4(.8,.8,.8,.8))==Pose::None);
+  TestTrue(TEXT("Unlock and cancel cues loaded"),Player->CircleEquipSound && Player->CircleFizzleSound);
+  const auto Hand=[](FVector P,Pose Type){ return Input{true,P,P,P,P,Type}; };
+  const auto Step=[&](Input Left,Input Right,float Dt=.06f)
   {
-    auto* Enemy = World->SpawnActor<AFireSentry>(FVector(600, 0, 135), FRotator::ZeroRotator);
-    Bag->EquipCircle(Create);
-    Cast(Spot);
-    TestEqual(TEXT("Create raises a wall even with an enemy ahead"), Count(AAlchemyWall::StaticClass()), 1);
-    TestEqual(TEXT("Create never attacks"), Count(AWallSpike::StaticClass()), 0);
-    AAlchemyWall* Wall = *TActorIterator<AAlchemyWall>(World);
-    if (TestNotNull(TEXT("Wall"), Wall))
+    Input Pair[] = {Left,Right};
+    Player->ProcessCasting(Pair,Dt);
+  };
+  const Input Together=Hand(FVector(30,0,120),Pose::Create);
+  const Input Idle=Hand(FVector(20,60,110),Pose::None);
+  const Input Open=Hand(FVector(90,0,1),Pose::Create);
+  const auto Clap=[&](){ Step(Together,Together); Step(Idle,Hand(FVector(40,-20,90),Pose::None)); };
+  Step(Idle,Open);
+  TestEqual(TEXT("Touch without clap"),Count(AAlchemyWall::StaticClass()),0);
+  Clap();
+  Step(Hand(FVector(40,30,100),Pose::Break),Hand(FVector(40,-30,100),Pose::Attack));
+  TestTrue(TEXT("Red fist, violet two fingers"),Color(0).R>.95 && Color(0).B<.1 && Color(1).B>.95 && Color(1).R>.5);
+  Step(Idle,Open);
+  TestTrue(TEXT("Open palm blue"),Color(1).B>.95 && Color(1).R<.1);
+  TestEqual(TEXT("Wait for second palm"),Count(AAlchemyWall::StaticClass()),0);
+  Step(Idle,Open,.1f);
+  TestEqual(TEXT("One palm creates one wall"),Count(AAlchemyWall::StaticClass()),1);
+  for (TActorIterator<AAlchemyWall> It(World); It; ++It)
+  {
+    auto* Wall=*It;
+    TestTrue(TEXT("Regular wall"),Wall->GetActorScale3D().Equals(FVector::OneVector));
+    Wall->Tick(.4f);
+    FHitResult Face;
+    if (TestTrue(TEXT("Reach front face"),World->LineTraceSingleByChannel(Face,FVector(0,0,110),
+        FVector(300,0,110),ECC_Visibility,FCollisionQueryParams(NAME_None,false,Player))))
     {
-      Wall->Tick(.4f);
-      FHitResult Face;
-      World->LineTraceSingleByChannel(Face, FVector(0, 0, 110), FVector(300, 0, 110), ECC_Visibility,
-          FCollisionQueryParams(NAME_None, false, Player));
-      TestTrue(TEXT("Hand can reach the wall"), Face.GetActor() == Wall);
-      const FVector Touch = Face.ImpactPoint + FVector(2, 0, 0);
-      Bag->EquipCircle(Attack);
-      Cast(Touch);
-      TestFalse(TEXT("Attack ring keeps the wall"), Wall->IsActorBeingDestroyed());
-      Bag->EquipCircle(Destroy);
-      Player->UpdateAlchemyHands({FVector(20, 60, 110), Touch}, {FVector(20, 60, 110), Touch}, {FVector(20, 60, 110), Touch});
-      Cast(Touch);
-      TestTrue(TEXT("Destroy shatters the wall in the hand"), Wall->IsActorBeingDestroyed());
-      TestEqual(TEXT("Breaking adds no wall"), Count(AAlchemyWall::StaticClass()), 0);
+      const Input Fist=Hand(Face.ImpactPoint,Pose::Break);
+      Step(Fist,Idle);
+      TestFalse(TEXT("No repeat on old clap"),Wall->IsActorBeingDestroyed());
+      Clap();
+      Step(Fist,Idle);
+      TestTrue(TEXT("Left fist shatters wall"),Wall->IsActorBeingDestroyed());
     }
-    const int32 Before = Count(AAlchemyBreak::StaticClass());
-    Cast(Spot);
-    TestEqual(TEXT("Scenery shows the effect"), Count(AAlchemyBreak::StaticClass()), Before + 1);
-    TestTrue(TEXT("Scenery survives"), IsValid(Ground) && Floor->IsQueryCollisionEnabled());
-    TestFalse(TEXT("Enemy untouched so far"), Enemy->IsDefeated());
-
-    Bag->EquipCircle(Attack);
-    Cast(Spot);
-    AWallSpike* Spike = *TActorIterator<AWallSpike>(World);
-    if (TestNotNull(TEXT("Attack sends spikes"), Spike))
-    {
-      Spike->Tick(.6f);
-      Spike->Tick(.4f);
-      TestTrue(TEXT("Spikes hit the enemy"), Enemy->IsDefeated());
-      Spike->Tick(1.f);
-      Cast(Spot);
-      TestEqual(TEXT("No target: no wall instead"), Count(AAlchemyWall::StaticClass()), 0);
-      FHitResult Tip(Spike, Spike->FindComponentByClass<UStaticMeshComponent>(), Spike->GetActorLocation(), FVector::UpVector);
-      AAlchemyBreak::Break(*Player, Tip);
-      TestTrue(TEXT("Destroy also breaks spikes"), Spike->IsActorBeingDestroyed());
-    }
+    break;
   }
+  Clap();
+  Step(Open,Idle);
+  Step(Open,Hand(FVector(90,40,1),Pose::Create));
+  TestEqual(TEXT("One wide wall"),Count(AAlchemyWall::StaticClass()),1);
+  TestTrue(TEXT("Gold on both hands"),Color(0).R>.95 && Color(0).G>.5 && Color(0).Equals(Color(1)));
+  for (TActorIterator<AAlchemyWall> It(World); It; ++It)
+  {
+    TestTrue(TEXT("Double width"),It->GetActorScale3D().X==2.);
+    It->Destroy();
+  }
+  Clap();
+  Step(Idle,Hand(Open.Palm,Pose::Break));
+  TestEqual(TEXT("Scenery cracks"),Count(AAlchemyBreak::StaticClass()),2);
+  TestTrue(TEXT("Floor survives"),Floor->IsQueryCollisionEnabled());
+  const Input Select=Hand(FVector(45,-25,115),Pose::Attack);
+  const Input WallPalm=Hand(FVector(45,-63,115),Pose::Create);
+  Input DownL=Hand(FVector(45,-25,100),Pose::Create);
+  Input DownR=Hand(FVector(45,25,100),Pose::Create);
+  DownL.PalmNormal=DownR.PalmNormal=-FVector::UpVector;
+  const Input Point=Hand(DownR.Palm,Pose::Point);
+  Clap();
+  Step(Select,Idle,.21f);
+  Step(Select,Point,.11f);
+  Step(Select,{},.05f);
+  Step(Select,Point,.1f);
+  TestTrue(TEXT("Tracking gap interrupts unlock"),Player->LockedPower==Pose::Attack);
+  Step(Select,Point,.06f);
+  TestTrue(TEXT("Unlock stays armed with white rings"),Player->bWallReady && Player->LockedPower==Pose::None &&
+      Color(0).Equals(FLinearColor::White) && Color(1).Equals(Color(0)));
+  Step(Select,Idle,.25f);
+  TestTrue(TEXT("Old selection cannot relock itself"),Player->LockedPower==Pose::None);
+  Step(Select,Hand(DownR.Palm,Pose::Break),.21f);
+  TestTrue(TEXT("Reselect red without clap"),Player->LockedPower==Pose::Break);
+  Step(Hand(DownL.Palm,Pose::Point),Open,.16f);
+  const double StartSize=Player->CastRings[0]->GetComponentScale().X;
+  Step(Hand(DownL.Palm,Pose::Point),Open,.2f);
+  TestTrue(TEXT("Shrinking during cancel"),Player->CastRings[0]->GetComponentScale().X<StartSize);
+  Step(Hand(DownL.Palm,Pose::Point),Open,.1f);
+  TestTrue(TEXT("Cancel clears rings and releases movement"),!Player->bWallReady &&
+      !Player->CastRings[0]->IsVisible() && !Player->CastRings[1]->IsVisible());
+  TestTrue(TEXT("Cancel sparks"),Player->Gloves->CountPuffs()>0);
+  TestEqual(TEXT("No red cast during point"),Count(AAlchemyBreak::StaticClass()),2);
+  Clap();
+  Step(Open,Idle);
+  Step(Open,Point,.16f);
+  Step(Open,Idle,.4f);
+  TestTrue(TEXT("Unlock clears buffered floor touch"),Player->FirstPalm==INDEX_NONE && Player->bWallReady);
+  Step(Idle,Point,.46f);
+  TestFalse(TEXT("Right cancels without a lock"),Player->bWallReady);
+  TestEqual(TEXT("No accidental cover"),Count(AAlchemyWall::StaticClass()),0);
+  Clap();
+  Step(DownL,DownR,.26f);
+  Step(Idle,Point,.46f);
+  TestFalse(TEXT("Cancel gold"),Player->bWallReady);
+  Clap();
+  Step(DownL,DownR,.26f);
+  TestTrue(TEXT("Two palms lock gold"),Player->LockedPower==Pose::GreatWall && Color(0).Equals(Color(1)));
+  Step({},Open);
+  TestEqual(TEXT("Single palm releases gold"),Count(AAlchemyWall::StaticClass()),1);
+  for (TActorIterator<AAlchemyWall> It(World); It; ++It)
+  {
+    TestTrue(TEXT("Locked double width"),It->GetActorScale3D().X==2.);
+    It->Destroy();
+  }
+  Clap();
+  Step(Idle,DownR,.36f);
+  TestTrue(TEXT("Right locks blue"),Player->LockedPower==Pose::Create);
+  Step(Hand(Open.Palm,Pose::Break),Idle);
+  TestEqual(TEXT("Left fist casts blue"),Count(AAlchemyWall::StaticClass()),1);
+  for (TActorIterator<AAlchemyWall> It(World); It; ++It) It->Destroy();
+  Clap();
+  Step(Hand(DownL.Palm,Pose::Break),Idle,.21f);
+  TestTrue(TEXT("Left locks red"),Player->LockedPower==Pose::Break);
+  Step({},Open);
+  TestEqual(TEXT("Right palm breaks scenery"),Count(AAlchemyBreak::StaticClass()),3);
+  auto* Side=World->SpawnActor<AActor>();
+  auto* Surface=NewObject<UStaticMeshComponent>(Side);
+  Side->SetRootComponent(Surface);
+  Surface->SetStaticMesh(Floor->GetStaticMesh());
+  Surface->SetCollisionProfileName(TEXT("BlockAll"));
+  Surface->SetWorldTransform(FTransform(FQuat::Identity,FVector(500,-115,120),FVector(16,1,3)));
+  Surface->RegisterComponent();
+  auto* WallTarget=World->SpawnActor<AFireSentry>(FVector(600,150,135),FRotator::ZeroRotator);
+  Clap();
+  Step(Select,Idle,.12f);
+  TestTrue(TEXT("Preview alone is not a lock"),Player->LockedPower==Pose::None);
+  Step(Select,Idle,.09f);
+  TestTrue(TEXT("Left selects violet for both"),Player->LockedPower==Pose::Attack && Player->SelectorHand==0 && Color(0).Equals(Color(1)));
+  Step({},Idle,.12f);
+  Step(Idle,DownR,.4f);
+  TestTrue(TEXT("Palm does not replace violet"),Player->LockedPower==Pose::Attack);
+  Clap();
+  Clap();
+  TestTrue(TEXT("Repeated claps refresh the lock"),Player->bWallReady && Player->LockedPower==Pose::Attack);
+  Step(Hand(Select.Palm,Pose::Break),Idle);
+  TestTrue(TEXT("Fist stays violet"),Color(0).B>.95 && Color(0).R>.5);
+  const int32 Breaks=Count(AAlchemyBreak::StaticClass());
+  Step(Select,WallPalm,.014f);
+  TestTrue(TEXT("Right palm casts left-selected attack immediately"),Count(AWallSpike::StaticClass())>0);
+  TestEqual(TEXT("No cover instead of attack"),Count(AAlchemyWall::StaticClass()),0);
+  TestEqual(TEXT("No dismantling"),Count(AAlchemyBreak::StaticClass()),Breaks);
+  TestTrue(TEXT("Cast spent once"),!Player->bWallReady && Player->LockedPower==Pose::None);
+  for (TActorIterator<AWallSpike> It(World); It; ++It) It->Tick(1.f);
+  TestTrue(TEXT("Wall wave reaches target"),WallTarget->IsDefeated());
+  for (TActorIterator<AWallSpike> It(World); It; ++It) It->Destroy();
+  WallTarget->Destroy();
+  Side->Destroy();
+  Clap();
+  Step(Idle,Select,.21f);
+  TestTrue(TEXT("Right hand locks"),Player->LockedPower==Pose::Attack && Player->SelectorHand==1);
+  Step({}, {},4.1f);
+  TestTrue(TEXT("Timeout releases attack lock"),Player->LockedPower==Pose::None);
+  auto* Enemy=World->SpawnActor<AFireSentry>(FVector(600,0,135),FRotator::ZeroRotator);
+  Clap();
+  Step(Idle,Hand(Open.Palm,Pose::Attack));
+  TestTrue(TEXT("Two finger cast"),Count(AWallSpike::StaticClass())>0);
+  for (TActorIterator<AWallSpike> It(World); It; ++It) It->Tick(1.f);
+  TestTrue(TEXT("Pillars hit"),Enemy->IsDefeated());
+  TestEqual(TEXT("Pillars never make cover wall"),Count(AAlchemyWall::StaticClass()),0);
+  Clap();
+  Step({}, {},4.1f);
+  TestFalse(TEXT("Timeout unlocks locomotion"),Player->bWallReady);
+  Player->bPouchOpen=true;
+  Clap();
+  TestFalse(TEXT("Pouch prevents clap"),Player->bWallReady);
   GEngine->DestroyWorldContext(World);
   World->DestroyWorld(false);
   return true;

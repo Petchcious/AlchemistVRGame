@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "SnapBarrage.h"
 #include "SnapFireball.generated.h"
 
 class UMaterialInstanceDynamic;
@@ -13,6 +14,8 @@ class ABlastCloud : public AActor
  public:
   ABlastCloud();
   void Init(float Diameter, bool bIce);
+  // Leaves a scorch on stable ground below Origin.
+  static void MarkFloor(UWorld& World, const FVector& Origin, float Diameter, bool bIce);
   virtual void Tick(float DeltaSeconds) override;
  private:
   void FaceView();
@@ -33,6 +36,8 @@ class ASnapFireball : public AActor
   ASnapFireball();
   void EnableSnapArc(bool bDouble = false) { bSnapArc = true; bPaired = bDouble; }
   bool JoinSnap(FVector OtherHand);
+  // Follows a barrage mark. Call before BeginPlay. Volume below 1 keeps volleys from clipping.
+  void LockOn(const FBarrageMark& Mark, FVector From, float InVolume = 1.f);
   void SetHostile() { bHostile = true; }
   static void Charge(AActor& Source);
   static void PlayExplosion(AActor& Source, const FHitResult& Hit, const ASnapFireball* Shot = nullptr);
@@ -58,6 +63,12 @@ class ASnapFireball : public AActor
   UPROPERTY()
   TObjectPtr<UMaterialInterface> NovaMaterial;
   float FinishDelay = 0.f;
+  // Holds the shot at Center while the fire winds in. The eruption follows in Tick.
+  void BeginFinish(FVector Center, FVector Front);
+  bool bBigBlast = false;
+  void FollowMark();
+  FBarrageMark Lock;
+  float Volume = 1.f;
   TWeakObjectPtr<class AFireSentry> FinisherTarget;
   UPROPERTY()
   TObjectPtr<UMaterialInterface> ImpactMaterial;

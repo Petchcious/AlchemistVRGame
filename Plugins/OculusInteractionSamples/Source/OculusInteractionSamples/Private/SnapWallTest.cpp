@@ -1,6 +1,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "AlchemyWall.h"
 #include "SnapFireball.h"
+#include "GroundFire.h"
+#include "BigBlast.h"
+#include "Camera/CameraTypes.h"
 #include "IsdkSamplePawnClass.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -219,6 +222,29 @@ bool FSnapWallTest::RunTest(const FString&)
   {
     FireAt(true,0);
     TestEqual(TEXT("One stack per hit"), Dummy->GetStacks(), Count);
+    int32 Fires = 0;
+    for (TActorIterator<AGroundFire> It(World); It; ++It)
+    {
+      ++Fires;
+      TestTrue(TEXT("Fire starts at the feet"), FVector::Dist(It->GetActorLocation(),
+          Dummy->GetActorLocation() - FVector::UpVector * 135.) < 1.);
+      It->Tick(.2f);
+      TInlineComponentArray<UStaticMeshComponent*> FlameParts(*It);
+      for (auto* Sheet : FlameParts)
+      {
+        const FBox Bounds = Sheet->Bounds.GetBox();
+        TestFalse(TEXT("Fire does not block shots"), Sheet->IsCollisionEnabled());
+        if (Sheet->IsVisible())
+        {
+          TestTrue(TEXT("Flames stand on the floor"), FMath::Abs(Bounds.Min.Z - It->GetActorLocation().Z) < 2.);
+          TestTrue(TEXT("Smaller than the finisher"), Bounds.GetSize().Z < 600.);
+        }
+      }
+      auto* FireGlow = It->FindComponentByClass<UPointLightComponent>();
+      TestTrue(TEXT("Lights the floor, less than the finisher"),
+          FireGlow && FireGlow->Intensity > 10000.f && FireGlow->Intensity < 42000.f);
+    }
+    TestEqual(TEXT("Quick hits share one fire"), Fires, 1);
   }
   FireAt(true,200);
   TestEqual(TEXT("Miss keeps charge"), Dummy->GetStacks(), 4);
@@ -239,7 +265,39 @@ bool FSnapWallTest::RunTest(const FString&)
   auto* NearEnemy = World->SpawnActor<AFireSentry>(FVector(220,3400,135), FRotator::ZeroRotator);
   auto* EdgeEnemy = World->SpawnActor<AFireSentry>(FVector(-475,3400,135), FRotator::ZeroRotator);
   auto* FarEnemy = World->SpawnActor<AFireSentry>(FVector(610,3400,135), FRotator::ZeroRotator);
-  Final->Tick(.12f);
+  int32 Bigs = 0;
+  for (TActorIterator<ABigBlast> It(World); It; ++It)
+  {
+    ++Bigs;
+    auto* Flare = It->FindComponentByClass<UPointLightComponent>();
+    TestTrue(TEXT("Dark before the flash"), Flare && Flare->Intensity < 1.f);
+    It->Tick(ABigBlast::WindUp + .05f);
+    TestTrue(TEXT("Flash outshines everything else"), Flare->Intensity > 80000.f);
+    TInlineComponentArray<UStaticMeshComponent*> Layers(*It);
+    for (auto* Layer : Layers) TestFalse(TEXT("Flash does not block shots"), Layer->IsCollisionEnabled());
+    TestNull(TEXT("No second flash right after the first"), ABigBlast::Raise(*World, FVector(0,3400,120), false, .1f));
+    It->Tick(1.f);
+    TestTrue(TEXT("Flash fades"), Flare->Intensity < 1.f);
+  }
+  TestEqual(TEXT("One big blast per finisher"), Bigs, 1);
+  {
+    auto* Shake = NewObject<UBlastShake>();
+    FMinimalViewInfo Frame;
+    Shake->ModifyCamera(.011f, Frame);
+    TestTrue(TEXT("View is still without a blast"), Frame.Location.IsZero() && Frame.Rotation.IsZero());
+    Shake->Start(1.f);
+    double Most = 0.;
+    for (float Time = 0.f; Time < UBlastShake::Seconds + .05f; Time += .011f)
+    {
+      Frame = {};
+      Shake->ModifyCamera(.011f, Frame);
+      Most = FMath::Max(Most, Frame.Location.Size());
+    }
+    TestTrue(TEXT("Shake is felt but stays small"), Most > 1. && Most <= UBlastShake::MaxShift);
+    TestTrue(TEXT("Shake ends where it began"), Frame.Location.IsZero() && Frame.Rotation.IsZero());
+  }
+  TestFalse(TEXT("Doll waits for the flash"), Doll && Doll->IsSimulatingPhysics(TEXT("pelvis")));
+  Final->Tick(ABigBlast::WindUp + .02f);
   int32 Waves = 0;
   for (TActorIterator<AFinisherWave> It(World); It; ++It)
   {
@@ -282,7 +340,8 @@ bool FSnapWallTest::RunTest(const FString&)
     TInlineComponentArray<UStaticMeshComponent*> Meshes(*It);
     for (auto* Mesh : Meshes)
     {
-      Columns += Mesh->GetComponentLocation().Y > 3200. && Mesh->GetComponentScale().X > 12.;
+      Columns += Mesh->GetComponentLocation().Y > 3200. && Mesh->GetComponentScale().X > 12. &&
+          !It->IsA<ABigBlast>();
       if (Mesh->GetMaterial(0) && Mesh->GetMaterial(0)->GetMaterial()->GetFName() == TEXT("M_SnapNova"))
       {
         ++Novas;
@@ -290,7 +349,7 @@ bool FSnapWallTest::RunTest(const FString&)
     }
   }
   TestEqual(TEXT("Giant crossed column"), Columns, 2);
-  TestEqual(TEXT("One nova per player hit on Manny"), Novas, 6);
+  TestEqual(TEXT("The big blast replaces the nova"), Novas, 0);
   Dummy->Tick(.7f);
   TestFalse(TEXT("Finisher light fades after defeat"), Light && Light->IsVisible());
   auto* GroundActor = World->SpawnActor<AActor>();
@@ -327,7 +386,7 @@ bool FSnapWallTest::RunTest(const FString&)
   TestFalse(TEXT("No explosion at junction"), FarEnemy->IsDefeated());
   Pair->Tick(.15f);
   TestTrue(TEXT("Paired hit bypasses stacking"), FarEnemy->IsDefeated() && Pair->IsHidden());
-  Pair->Tick(.12f);
+  Pair->Tick(ABigBlast::WindUp + .02f);
   TestTrue(TEXT("Paired eruption launches Manny"),
       FarEnemy->FindComponentByClass<USkeletalMeshComponent>()->IsSimulatingPhysics(TEXT("pelvis")));
   GEngine->DestroyWorldContext(World);

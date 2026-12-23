@@ -27,6 +27,7 @@
 #include "HandCover.h"
 #include "GloveFX.h"
 #include "SnapFireball.h"
+#include "SnapBarrage.h"
 #include "AlchemyWall.h"
 #include "AlchemyBreak.h"
 #include "WallSpike.h"
@@ -57,6 +58,10 @@
 #include "InventoryItemActor.h"
 #include "InventoryItemDefinition.h"
 #include "WristPouch.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<int32> CVarGrabPull(TEXT("Alchemy.GrabPull"), 1,
+    TEXT("1: grab and pull with either hand. 0: legacy directional fist walk."));
 
 AIsdkSamplePawnClass::AIsdkSamplePawnClass()
 {
@@ -69,6 +74,7 @@ AIsdkSamplePawnClass::AIsdkSamplePawnClass()
   InputComponent = EnhancedInputComponent;
   Inventory = CreateDefaultSubobject<UInventoryComponent>(TEXT("Inventory"));
   Gloves = CreateDefaultSubobject<UGloveFX>(TEXT("Gloves"));
+  Barrage = CreateDefaultSubobject<USnapBarrage>(TEXT("Barrage"));
 
   AutoPossessPlayer = EAutoReceiveInput::Player0;
 }
@@ -109,8 +115,6 @@ void AIsdkSamplePawnClass::BeginPlay()
   // Optional until the inventory sounds exist; missing assets only mean silence.
   PouchOpenSound = LoadObject<USoundBase>(nullptr, TEXT("/Game/Inventory/S_PouchOpen.S_PouchOpen"), nullptr, LOAD_NoWarn | LOAD_Quiet);
   PouchStoreSound = LoadObject<USoundBase>(nullptr, TEXT("/Game/Inventory/S_PouchStore.S_PouchStore"), nullptr, LOAD_NoWarn | LOAD_Quiet);
-  CircleEquipSound = LoadObject<USoundBase>(nullptr, TEXT("/Game/Inventory/S_CircleEquip.S_CircleEquip"), nullptr, LOAD_NoWarn | LOAD_Quiet);
-  CircleFizzleSound = LoadObject<USoundBase>(nullptr, TEXT("/Game/Inventory/S_CircleFizzle.S_CircleFizzle"), nullptr, LOAD_NoWarn | LOAD_Quiet);
   CircleMark = NewObject<UStaticMeshComponent>(this, TEXT("CircleMark"));
   CircleMark->SetupAttachment(GetRootComponent());
   CircleMark->SetUsingAbsoluteLocation(true);
@@ -120,6 +124,22 @@ void AIsdkSamplePawnClass::BeginPlay()
   CircleMark->SetCastShadow(false);
   CircleMark->SetVisibility(false);
   CircleMark->RegisterComponent();
+  auto* PlaneMesh = LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Plane.Plane"));
+  auto* RingMaterial = LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Inventory/MI_CircleGeneric.MI_CircleGeneric"));
+  for (int32 I=0; I<2; ++I)
+  {
+    auto* Ring = NewObject<UStaticMeshComponent>(this);
+    Ring->SetupAttachment(GetRootComponent());
+    Ring->SetStaticMesh(PlaneMesh);
+    Ring->SetMaterial(0,RingMaterial);
+    Ring->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Ring->SetCastShadow(false);
+    Ring->SetOnlyOwnerSee(true);
+    Ring->SetVisibility(false);
+    Ring->RegisterComponent();
+    GripRings.Add(Ring);
+  }
+  InitCastRings();
   if (Inventory)
   {
     FActorSpawnParameters PouchParams;
@@ -319,6 +339,11 @@ bool AIsdkSamplePawnClass::FindSulfurAim(const FVector& Eye, const FVector& Look
 
 bool AIsdkSamplePawnClass::TrySnap(FVector SnapLocation, bool bLeft)
 {
+  if (Barrage->IsPointing(bLeft ? 0 : 1))
+  {
+    return false;  // This hand is busy aiming.
+  }
+  Barrage->BlockAfterSnap(bLeft ? 0 : 1);
   if (!Gloves->Snap(bLeft ? 0 : 1, SnapLocation))
   {
     return false;
@@ -326,6 +351,10 @@ bool AIsdkSamplePawnClass::TrySnap(FVector SnapLocation, bool bLeft)
   if (!FingerSnapSounds.IsEmpty())
   {
     UGameplayStatics::PlaySoundAtLocation(this, FingerSnapSounds[FMath::RandHelper(FingerSnapSounds.Num())], SnapLocation);
+  }
+  if (SnapAtMarks(SnapLocation, bLeft))
+  {
+    return true;
   }
   const UCameraComponent* Camera = FindComponentByClass<UCameraComponent>();
   FRotator Aim = Camera ? Camera->GetComponentRotation() : GetViewRotation();
@@ -348,6 +377,90 @@ bool AIsdkSamplePawnClass::TrySnap(FVector SnapLocation, bool bLeft)
   }
   LaunchSnap(FTransform(Aim, SnapLocation), bLeft);
   return true;
+}
+
+ASnapFireball* AIsdkSamplePawnClass::LaunchAtMark(const FBarrageMark& Mark, const FVector& From, bool bFinisher, float Volume)
+{
+  FVector Point;
+  if (!FMarkQueue::Locate(Mark, Point))
+  {
+    return nullptr;
+  }
+  const FTransform Shot((Point - From).Rotation(), From);
+  auto* Spark = GetWorld()->SpawnActorDeferred<ASnapFireball>(
+      ASnapFireball::StaticClass(), Shot, this, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+  if (Spark)
+  {
+    Spark->EnableSnapArc(bFinisher);
+    Spark->LockOn(Mark, From, Volume);
+    Spark->FinishSpawning(Shot);
+  }
+  return Spark;
+}
+
+bool AIsdkSamplePawnClass::SnapAtMarks(const FVector& From, bool bLeft)
+{
+  const double Now = GetWorld()->GetTimeSeconds();
+  FMarkQueue& Queue = Barrage->GetQueue();
+  if (bLeft != bVolleyLeft && Now <= VolleyUntil)
+  {
+    const TArray<FBarrageMark> Marks = Queue.PopAll();
+    if (!Marks.IsEmpty())
+    {
+      VolleyUntil = 0.;
+      RecentSnap.Reset();
+      for (int32 Index = 0; Index < Marks.Num(); ++Index)
+      {
+        // Only the last mark on each enemy is the finisher; the ones before it feed the meter.
+        bool bLast = Marks[Index].Actor->IsA<AFireSentry>();
+        for (int32 Later = Index + 1; Later < Marks.Num(); ++Later)
+        {
+          bLast &= Marks[Later].Actor != Marks[Index].Actor;
+        }
+        Volley.Add({Marks[Index].Actor, Marks[Index].LocalOffset, From, .03f * Index, bLast});
+      }
+      return true;
+    }
+  }
+  FBarrageMark Mark;
+  if (!Queue.Pop(Mark))
+  {
+    return false;
+  }
+  RecentSnap = LaunchAtMark(Mark, From, false, 1.f);
+  PendingUntil = Now + .15;
+  VolleyUntil = Now + .18;
+  bPendingLeft = bVolleyLeft = bLeft;
+  return true;
+}
+
+void AIsdkSamplePawnClass::UpdateBarrage(float DeltaSeconds)
+{
+  if (Health <= 0.f || bPalmsTogether)
+  {
+    Barrage->Clear();
+  }
+  else if (bPouchOpen)
+  {
+    // The marks wait while the player looks for an item, with full time left afterwards.
+    Barrage->StopAiming();
+    Barrage->GetQueue().Refresh();
+  }
+  if (Health <= 0.f)
+  {
+    Volley.Reset();
+  }
+  const UCameraComponent* Camera = FindComponentByClass<UCameraComponent>();
+  Barrage->UpdateMarks(Camera ? Camera->GetComponentLocation() : GetPawnViewLocation(), DeltaSeconds);
+  for (FVolleyShot& Shot : Volley)
+  {
+    Shot.Delay -= DeltaSeconds;
+    if (Shot.Delay <= 0.f)
+    {
+      LaunchAtMark({Shot.Actor, Shot.LocalOffset}, Shot.From, Shot.bFinisher, .6f);
+    }
+  }
+  Volley.RemoveAll([](const FVolleyShot& Shot) { return Shot.Delay <= 0.f; });
 }
 
 void AIsdkSamplePawnClass::LaunchSnap(const FTransform& Shot, bool bLeft)
@@ -378,10 +491,17 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
   {
     RecentSnap.Reset();
     UpdateHitZones(nullptr);
+    Barrage->Clear();
+    Barrage->UpdateMarks(GetPawnViewLocation(), DeltaSeconds);
+    Volley.Reset();
     FistWalks[0] = FistWalks[1] = {};
+    PullHands[0] = PullHands[1] = {};
+    for (auto& Ring : GripRings) Ring->SetVisibility(false);
     bWalking = false;
     bPalmsTogether = false;
-    bWallReady = false;
+    EndCast();
+    FeedbackTime = 0.f;
+    for (auto& Ring : CastRings) Ring->SetVisibility(false);
     for (FTrackedSnapHand& Hand : TrackedSnapHands)
     {
       *Hand.Gesture = {};
@@ -400,12 +520,15 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
     Hand.SnapBlock = FMath::Max(0.f, Hand.SnapBlock - DeltaSeconds);
   }
 
-  TArray<FVector> Palms, IndexTips, MiddleTips;
+  FCastHand CastInput[2];
   UCameraComponent* ViewCamera = FindComponentByClass<UCameraComponent>();
   UpdateTraining(ViewCamera, DeltaSeconds);
   TOptional<FVector> LeftWrist, RightWrist;
+  const bool bGrabPull = CVarGrabPull.GetValueOnGameThread() != 0;
+  FVector RawWrist[2] = {FVector::ZeroVector,FVector::ZeroVector};
   float Curls[2] = {2.f, 2.f};
   float Thumbs[2] = {0.f, 0.f};
+  bool bPointed[2] = {false, false};
   FVector Tips[2][2] = {{FVector::ZeroVector, FVector::ZeroVector}, {FVector::ZeroVector, FVector::ZeroVector}};
   for (FTrackedSnapHand& Hand : TrackedSnapHands)
   {
@@ -452,6 +575,7 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
     }
 
     FTransform Root = IIsdkIRootPose::Execute_GetRootPose(Source);
+    const FVector UnconstrainedWrist = Root.TransformPosition(Wrist);
     if (ViewCamera)
     {
       const FVector Eye = ViewCamera->GetComponentLocation();
@@ -469,11 +593,9 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
     }
     const bool bLeft = IIsdkIHandJoints::Execute_GetHandedness(Source) == EIsdkHandedness::Left;
     (bLeft ? LeftWrist : RightWrist) = Root.TransformPosition(Wrist);
-    Palms.Add(Root.TransformPosition(Palm));
-    IndexTips.Add(Root.TransformPosition(Joint(EIsdkHandBones::HandIndexTip)));
-    MiddleTips.Add(Root.TransformPosition(MiddleTip));
-    Tips[bLeft ? 0 : 1][0] = IndexTips.Last();
-    Tips[bLeft ? 0 : 1][1] = MiddleTips.Last();
+    RawWrist[bLeft ? 0 : 1] = UnconstrainedWrist;
+    Tips[bLeft ? 0 : 1][0] = Root.TransformPosition(Joint(EIsdkHandBones::HandIndexTip));
+    Tips[bLeft ? 0 : 1][1] = Root.TransformPosition(MiddleTip);
     const FVector ContactPoint = FMath::ClosestPointOnSegment(ThumbTip, MiddleDistal, MiddleTip);
     const float PinchGap = FVector::Distance(ThumbTip, ContactPoint) / HandLength;
     const float PalmDistance = FVector::Distance(MiddleTip, Palm) / HandLength;
@@ -519,21 +641,51 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
       Thumbs[bLeft ? 0 : 1] = ThumbWay.Z > .4
           ? float(FVector::Distance(ThumbTip, Joint(EIsdkHandBones::HandIndex1)) / HandLength) : 0.f;
     }
+    {
+      const int32 Index = bLeft ? 0 : 1;
+      const auto Reach = [&](EIsdkHandBones Tip) { return FVector::Distance(Joint(Tip), Palm) / HandLength; };
+      const bool bFree = InventoryHands[Index].bTracked && !IsHolding(Index) && !InventoryHands[Index].bPinching &&
+          !bPalmsTogether && !bWallReady && Health > 0.f && !bPouchOpen;
+      const FVector4 Fingers(Reach(EIsdkHandBones::HandIndexTip), PalmDistance,
+          Reach(EIsdkHandBones::HandRingTip), Reach(EIsdkHandBones::HandPinkyTip));
+      CastInput[Index] = {InventoryHands[Index].bTracked,Root.TransformPosition(Palm),
+          Tips[Index][0],Tips[Index][1],Root.TransformPosition(Knuckle),ReadPose(Fingers),InventoryHands[Index].PalmNormal};
+      if (CastInput[Index].Tracked && CastInput[Index].Pose!=ECastPose::Point)
+        bWaitPointRelease[Index]=false;
+      Barrage->UpdateHand(Index, bFree && !bWaitPointRelease[Index], Fingers,
+          Root.TransformPosition(Joint(EIsdkHandBones::HandIndex1)), Tips[Index][0], DeltaSeconds);
+      bPointed[Index] = true;
+      if (Barrage->IsPointing(Index))
+      {
+        *Hand.Gesture = {};
+        FistWalks[Index] = {};
+        continue;
+      }
+    }
     // Closing the walking fist must not count as a snap.
-    if (bBlockSnap || FistWalks[bLeft ? 0 : 1].IsWalking())
+    const int32 MoveIndex = bLeft ? 0 : 1;
+    // A free-hand snap can interrupt a locked cast. Closing the casting fist never can.
+    const bool bCasting = bWallReady && (bPalmsTogether || LockedPower==ECastPose::None || SelectorHand==MoveIndex ||
+        CastInput[MoveIndex].Pose==ECastPose::Point || PointHold[0]>0.f || PointHold[1]>0.f);
+    if (bCasting || bBlockSnap || (bGrabPull ? PullHands[MoveIndex].IsGripping() : FistWalks[MoveIndex].IsWalking()))
     {
       *Hand.Gesture = {};
       continue;
     }
     if (Hand.Gesture->Update(DeltaSeconds, PinchGap, PalmDistance))
     {
-      TrySnap(Root.TransformPosition(MiddleTip), bLeft);
+      if (TrySnap(Root.TransformPosition(MiddleTip), bLeft) && bWallReady) EndCast();
       // Fingers can fold into a fist after a snap. Ask for an open hand again.
       FistWalks[bLeft ? 0 : 1] = {};
+      PullHands[MoveIndex] = {};
     }
   }
   for (int32 Index = 0; Index < 2; ++Index)
   {
+    if (!bPointed[Index])
+    {
+      Barrage->UpdateHand(Index, false, FVector4(0, 0, 0, 0), FVector::ZeroVector, FVector::ZeroVector, DeltaSeconds);
+    }
     Gloves->UpdateHand(Index, InventoryHands[Index].bTracked, InventoryHands[Index].Palm, Tips[Index][0], Tips[Index][1],
         DeltaSeconds);
   }
@@ -541,13 +693,47 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
   {
     Gloves->UpdatePuffs(DeltaSeconds, ViewCamera->GetComponentLocation());
   }
-  UpdateAlchemyHands(Palms, IndexTips, MiddleTips);
+  ProcessCasting(CastInput,DeltaSeconds);
   const FVector BeforeMove = GetActorLocation();
-  LastLeftCurl = Curls[0];
-  UpdateFistWalk(false, LeftWrist.IsSet(), LeftWrist.Get(FVector::ZeroVector), Curls[0], Thumbs[0], DeltaSeconds);
-  // The left walk may just have moved the pawn, and the camera with it.
-  UpdateFistWalk(true, RightWrist.IsSet(), RightWrist.Get(FVector::ZeroVector) + GetActorLocation() - BeforeMove,
-      Curls[1], Thumbs[1], DeltaSeconds);
+  // One straight finger counts as an open hand here, but pointing must not open the pouch.
+  LastLeftCurl = !bPouchOpen && Barrage->IsPosed(0) ? 0.f : Curls[0];
+  if (bGrabPull)
+  {
+    FistWalks[0] = FistWalks[1] = {};
+    FVector Steps[2];
+    const FVector Eye = ViewCamera ? ViewCamera->GetComponentLocation() : GetPawnViewLocation();
+    const FRotator Facing(0,ViewCamera ? ViewCamera->GetComponentRotation().Yaw : 0.f,0);
+    for (int32 I=0; I<2; ++I)
+    {
+      const auto& Hand = InventoryHands[I];
+      const bool bFree = ViewCamera && Hand.bTracked && Health > 0.f && !bPalmsTogether && !bWallReady &&
+          !bPouchOpen && !IsHolding(I) && !Barrage->IsPointing(I);
+      Steps[I] = PullHands[I].Update(DeltaSeconds,bFree,Curls[I],RawWrist[I]-BeforeMove,
+          Facing.UnrotateVector(RawWrist[I]-Eye));
+      if (GripRings.IsValidIndex(I))
+      {
+        auto* Ring = GripRings[I].Get();
+        Ring->SetVisibility(PullHands[I].IsGripping());
+        if (Ring->IsVisible())
+        {
+          const FVector TowardEye = (Eye-Hand.Palm).GetSafeNormal();
+          Ring->SetWorldTransform(FTransform(FRotationMatrix::MakeFromZ(TowardEye).ToQuat(),
+              Hand.Palm-TowardEye*2.,FVector(.17)));
+        }
+      }
+    }
+    bWalking = PullHands[0].IsGripping() || PullHands[1].IsGripping();
+    const FVector Step = FGrabPull::Combine(Steps[0],Steps[1]);
+    if (!Step.IsNearlyZero()) Walk(Step.GetSafeNormal(),Step.Size()/DeltaSeconds,DeltaSeconds);
+  }
+  else
+  {
+    PullHands[0] = PullHands[1] = {};
+    for (auto& Ring : GripRings) Ring->SetVisibility(false);
+    UpdateFistWalk(false, LeftWrist.IsSet(), LeftWrist.Get(FVector::ZeroVector), Curls[0], Thumbs[0], DeltaSeconds);
+    UpdateFistWalk(true, RightWrist.IsSet(), RightWrist.Get(FVector::ZeroVector) + GetActorLocation() - BeforeMove,
+        Curls[1], Thumbs[1], DeltaSeconds);
+  }
   const FVector Movement = GetActorLocation() - BeforeMove;
   for (FInventoryHand& Hand : InventoryHands)
   {
@@ -556,6 +742,7 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
     Hand.Pinch += Movement;
   }
   UpdateInventory(DeltaSeconds);
+  UpdateBarrage(DeltaSeconds);
   if (LeftWrist.IsSet())
   {
     LeftWrist.GetValue() += Movement;
@@ -675,7 +862,8 @@ void AIsdkSamplePawnClass::UpdateFistWalk(bool bRightHand, bool bTracked, FVecto
   FFistWalk& Fist = FistWalks[Index];
   const bool bOtherWalks = FistWalks[1 - Index].IsWalking();
   // Clapping, holding an item or using the pouch also closes the hands.
-  if (!View || !IsLocallyControlled() || bPalmsTogether || bPouchOpen || IsHolding(Index) || bOtherWalks)
+  if (!View || !IsLocallyControlled() || bPalmsTogether || bWallReady || bPouchOpen || IsHolding(Index) || bOtherWalks ||
+      Barrage->IsPointing(Index))
   {
     Fist = {};
   }
@@ -728,142 +916,6 @@ void AIsdkSamplePawnClass::Walk(const FVector& Direction, float Speed, float Del
   {
     Step.Z = Ground.ImpactPoint.Z - Floor.ImpactPoint.Z;
     AddActorWorldOffset(Step);
-  }
-}
-
-void AIsdkSamplePawnClass::UpdateAlchemyHands(const TArray<FVector>& Palms,
-    const TArray<FVector>& IndexTips, const TArray<FVector>& MiddleTips)
-{
-  if (Palms.IsEmpty() || Palms.Num() != IndexTips.Num() || Palms.Num() != MiddleTips.Num())
-  {
-    return;
-  }
-  if (IsInventoryBusy() || ClapQuiet > 0.f)
-  {
-    // Hands meet near the wrist to store items; that must not count as a clap.
-    bWallReady = false;
-    return;
-  }
-  if (Palms.Num() == 2)
-  {
-    const double Gap = FVector::Distance(Palms[0], Palms[1]);
-    if (Gap > 14.0)
-    {
-      bPalmsTogether = false;
-    }
-    if (!bPalmsTogether && Gap <= 8.0 &&
-        FVector::Distance(MiddleTips[0], MiddleTips[1]) < 13.0)
-    {
-      bPalmsTogether = true;
-      bWallReady = true;
-      ThrustWait = 0.f;
-      ThrustFrames = 0;
-      bPreviousPalmsValid = false;
-      if (ClapSound)
-      {
-        UGameplayStatics::PlaySoundAtLocation(this, ClapSound, (Palms[0] + Palms[1]) * 0.5);
-      }
-    }
-    if (bPalmsTogether)
-    {
-      return;
-    }
-  }
-  if (!bWallReady)
-  {
-    return;
-  }
-  UInventoryItemDefinition* Circle = Inventory ? Inventory->GetActiveCircle() : nullptr;
-  if (!Circle)
-  {
-    bWallReady = false;  // The rings hold the powers; a bare clap does nothing.
-    return;
-  }
-  if (Circle->SummonMode == ECircleSummonMode::PalmThrust || Circle->SummonMode == ECircleSummonMode::PalmVolley)
-  {
-    UpdatePalmThrust(Circle);
-    return;
-  }
-
-  FCollisionQueryParams Query(SCENE_QUERY_STAT(AlchemyTouch), false, this);
-  const UCameraComponent* Camera = FindComponentByClass<UCameraComponent>();
-  const FVector View = Camera ? Camera->GetComponentLocation() : GetPawnViewLocation();
-  for (int32 Hand = 0; Hand < Palms.Num(); ++Hand)
-  {
-    for (const FVector& Point : {Palms[Hand], IndexTips[Hand], MiddleTips[Hand]})
-    {
-      FHitResult Hit;
-      const FVector Start = Point + (View - Point).GetSafeNormal() * 20.0;
-      if (!GetWorld()->SweepSingleByChannel(Hit, Start, Point, FQuat::Identity,
-          ECC_Visibility, FCollisionShape::MakeSphere(4.0f), Query) ||
-          Hit.bStartPenetrating || Hit.ImpactNormal.Z < -0.3 ||
-          !Hit.GetComponent() || Hit.GetComponent()->IsSimulatingPhysics())
-      {
-        continue;
-      }
-      const AAlchemyWall* BaseWall = Cast<AAlchemyWall>(Hit.GetActor());
-      if (BaseWall && !BaseWall->IsFullyRaised())
-      {
-        continue;
-      }
-      if (Circle->SummonMode == ECircleSummonMode::SurfaceBreak)
-      {
-        if (Cast<AFireSentry>(Hit.GetActor()))
-        {
-          continue;
-        }
-        AAlchemyBreak::Break(*this, Hit);
-        bWallReady = false;
-        return;
-      }
-      if (Circle->SummonMode == ECircleSummonMode::SurfaceSpike)
-      {
-        if (BaseWall || Cast<AFireSentry>(Hit.GetActor()))
-        {
-          continue;
-        }
-        if (!AWallSpike::CastFrom(*this, Hit, View, Camera ? Camera->GetForwardVector() : GetViewRotation().Vector()) &&
-            CircleFizzleSound)
-        {
-          // No enemy within reach along this surface.
-          UGameplayStatics::PlaySoundAtLocation(this, CircleFizzleSound, Hit.ImpactPoint);
-        }
-        bWallReady = false;
-        return;
-      }
-      const FQuat Rotation = AAlchemyWall::PlacementRotation(Hit.ImpactNormal,
-          Camera ? Camera->GetComponentQuat() : GetViewRotation().Quaternion());
-      if (!Inventory->HasIngredients(Circle->Cost))
-      {
-        PayFor(Circle, Hit.ImpactPoint);  // Plays the fizzle.
-        bWallReady = false;
-        return;
-      }
-      FTransform Placement(Rotation, Hit.ImpactPoint, Circle->SummonScale);
-      if (!Circle->SummonClass || Circle->SummonClass->IsChildOf(AAlchemyWall::StaticClass()))
-      {
-        const FVector Torso = Body && Body->GetSkinnedAsset() ? Body->GetComponentLocation() : View;
-        const FVector SafeBase = AAlchemyWall::ClearPlayer(Placement, View, Torso);
-        if (!SafeBase.Equals(Hit.ImpactPoint, .01))
-        {
-          // Re-anchor on the same surface. Do not spend ingredients over an edge.
-          const FVector Probe = Hit.ImpactNormal.Z > .7 ? FVector::UpVector * 100. : Hit.ImpactNormal * 8.;
-          FHitResult Support;
-          if (!Hit.GetComponent()->LineTraceComponent(Support, SafeBase + Probe, SafeBase - Probe, Query)
-              || FVector::DotProduct(Support.ImpactNormal, Hit.ImpactNormal) < .95)
-          {
-            continue;
-          }
-          Placement.SetLocation(Support.ImpactPoint);
-        }
-      }
-      if (SpawnCircleSummon(Circle, Placement))
-      {
-        Inventory->ConsumeIngredients(Circle->Cost);
-        bWallReady = false;
-        return;
-      }
-    }
   }
 }
 
@@ -1150,7 +1202,7 @@ void AIsdkSamplePawnClass::UpdateInventory(float DeltaSeconds)
   const double Facing = Left.bTracked ? FVector::DotProduct(Left.PalmNormal, (Eye - Left.Palm).GetSafeNormal()) : -1.0;
   if (!bPouchOpen)
   {
-    const bool bWant = Left.bTracked && !bWalking && !IsHolding(0) && LastLeftCurl >= 0.86f && Facing >= PouchOpenDot;
+    const bool bWant = Left.bTracked && !bWallReady && !bWalking && !IsHolding(0) && LastLeftCurl >= 0.86f && Facing >= PouchOpenDot;
     PouchDwell = bWant ? PouchDwell + DeltaSeconds : 0.f;
     if (PouchDwell >= PouchOpenDelay)
     {
@@ -1191,7 +1243,7 @@ void AIsdkSamplePawnClass::UpdateInventory(float DeltaSeconds)
       continue;
     }
     Hand.Throw.Add(Hand.Pinch - GetActorLocation(), DeltaSeconds);
-    if (!Hand.bPinching && Hand.PinchGap <= PinchStartGap)
+    if (!bWallReady && !Hand.bPinching && Hand.PinchGap <= PinchStartGap)
     {
       Hand.bPinching = true;
       StartPinch(HandIndex);
@@ -1229,19 +1281,6 @@ void AIsdkSamplePawnClass::UpdateInventory(float DeltaSeconds)
 
 void AIsdkSamplePawnClass::LoadStarterInventory()
 {
-  for (const TCHAR* Name : {TEXT("RingCreate"), TEXT("RingDestroy"), TEXT("RingAttack")})
-  {
-    const FString Path = FString::Printf(TEXT("/Game/Inventory/DA_%s.DA_%s"), Name, Name);
-    auto* Ring = LoadObject<UInventoryItemDefinition>(nullptr, *Path);
-    if (Ring && !Inventory->GetActiveCircle())
-    {
-      Inventory->EquipCircle(Ring);  // Start with the first ring worn, so clapping works at once.
-    }
-    else
-    {
-      Inventory->TryAdd(Ring);
-    }
-  }
   Sulfur = LoadObject<UInventoryItemDefinition>(nullptr, TEXT("/Game/Inventory/DA_Sulfur.DA_Sulfur"));
   Inventory->TryAdd(Sulfur, SulfurStock);
 }

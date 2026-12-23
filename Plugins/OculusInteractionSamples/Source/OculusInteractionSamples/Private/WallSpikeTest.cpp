@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "WallSpike.h"
+#include "PillarBurst.h"
 #include "AlchemyWall.h"
 #include "SnapFireball.h"
 #include "FireSentry.h"
@@ -20,6 +21,25 @@ bool FWallSpikeTest::RunTest(const FString&)
   UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
   GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
   auto* Caster = World->SpawnActor<AActor>();
+  auto CountBursts = [&]()
+  {
+    int32 Total = 0;
+    for (TActorIterator<APillarBurst> It(World); It; ++It)
+    {
+      TestTrue(TEXT("Spatial stone sound loaded"),It->HasAudio());
+      TestEqual(TEXT("Dust on both sides of each pillar"),It->CountDust(),6);
+      TInlineComponentArray<UStaticMeshComponent*> Parts(*It);
+      int32 Rocks = 0;
+      for (auto* Part : Parts)
+      {
+        TestFalse(TEXT("Rise effects never block traces"),Part->IsQueryCollisionEnabled());
+        if (Part->IsSimulatingPhysics()) ++Rocks;
+      }
+      TestEqual(TEXT("Four loose chips per pillar"),Rocks,12);
+      ++Total;
+    }
+    return Total;
+  };
   auto AddWall = [&](UStaticMesh* Mesh, FTransform Pose)
   {
     auto* Actor = World->SpawnActor<AActor>();
@@ -35,6 +55,7 @@ bool FWallSpikeTest::RunTest(const FString&)
       FTransform(FQuat::Identity,FVector(800,-450,120),FVector(16,1,3)));
   auto CheckWave = [&](bool bFloor)
   {
+    const int32 BeforeFX = CountBursts();
     FHitResult Hit;
     const FVector Eye(400,bFloor ? 0 : -340,150);
     if (!TestTrue(TEXT("Touch surface"), World->LineTraceSingleByChannel(Hit,
@@ -72,12 +93,23 @@ bool FWallSpikeTest::RunTest(const FString&)
       else
         TestTrue(TEXT("Launch away from wall"),Body && Body->GetPhysicsLinearVelocity(TEXT("pelvis")).Y > 0.);
       Wave->Tick(2.f);
+      TestEqual(TEXT("One burst actor per site"),CountBursts()-BeforeFX,3);
       TestTrue(TEXT("Persistent stones stop ticking"),Wave->GetLifeSpan()==0.f && !Wave->IsActorTickEnabled());
       TInlineComponentArray<UStaticMeshComponent*> Stones(Wave);
       TestEqual(TEXT("Only three stones remain"),Stones.Num(),3);
+      auto* Cube = LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Cube.Cube"));
+      TArray<double> Centers;
       for (auto* Stone : Stones)
+      {
+        TestTrue(TEXT("Flat rectangular pillar"),Stone->GetStaticMesh()==Cube);
+        Centers.Add(Stone->GetComponentLocation().X);
+        TestTrue(TEXT("Pillar normal follows surface"),Stone->GetUpVector().Dot(Hit.ImpactNormal)>.99);
         TestTrue(TEXT("All stones solid"),Stone->IsVisible() &&
             Stone->GetComponentScale().Z > .6 && Stone->IsQueryCollisionEnabled());
+      }
+      Centers.Sort();
+      TestTrue(TEXT("Three distinct steps along the wave"),Centers.Num()==3 &&
+          Centers[1]-Centers[0]>60. && Centers[2]-Centers[1]>60.);
       Row.Add(Wave);
       const FVector End = Start + FVector(700,0,0);
       FHitResult Block;

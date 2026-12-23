@@ -9,6 +9,7 @@
 #include "ThrowTracker.h"
 #include "TunnelMood.h"
 #include "WaterLeak.h"
+#include "Components/AudioComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -164,6 +165,8 @@ bool FTunnelEffectsTest::RunTest(const FString&)
 
   // Wet gloves.
   auto* Leak = World->SpawnActor<AWaterLeak>(FVector(100, 300, 0), FRotator::ZeroRotator);
+  auto* DripAudio = Leak->FindComponentByClass<UAudioComponent>();
+  TestTrue(TEXT("Water remains silent"),DripAudio && !DripAudio->Sound && !DripAudio->IsActive());
   auto* Gloves = Player->FindComponentByClass<UGloveFX>();
   const FVector Dry(40, 20, 120), Stream(100, 305, 130);
   const auto Hold = [&](int32 Hand, const FVector& Where, float Seconds, double Shake = 0.)

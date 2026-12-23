@@ -39,6 +39,26 @@ void UGloveFX::Bind(int32 Hand, UMaterialInstanceDynamic* Look)
   Looks[Hand & 1] = Look;
 }
 
+void UGloveFX::DissolveRing(const FVector& Palm, const FVector& Eye)
+{
+  Puffs.Init(*GetOwner(), Plane, PuffMaterial, 20);
+  const FVector Normal = (Eye-Palm).GetSafeNormal(UE_SMALL_NUMBER, FVector::ForwardVector);
+  const auto Frame = FRotationMatrix::MakeFromZ(Normal);
+  for (int32 I=0; I<9; ++I)
+  {
+    const float Angle = I * (2.f * PI / 9.f) + FMath::FRandRange(-.18f,.18f);
+    const FVector Ray = Frame.TransformVector(FVector(FMath::Cos(Angle),FMath::Sin(Angle),0));
+    FSoftPuffs::FPuff Spark;
+    Spark.Location = Palm + Normal*3. + Ray*2.5;
+    Spark.Velocity = Ray*FMath::FRandRange(24.,48.) + FVector::UpVector*18.;
+    Spark.Life = FMath::FRandRange(.2f,.38f);
+    Spark.StartSize = FMath::FRandRange(2.5f,4.f);
+    Spark.EndSize = .25f;
+    Spark.Opacity = 1.f;
+    Puffs.Emit(Spark,FLinearColor(3.f,4.f,5.f));
+  }
+}
+
 void UGloveFX::Steam(const FVector& Where, int32 Count, float Size)
 {
   Puffs.Init(*GetOwner(), Plane, PuffMaterial, 20);

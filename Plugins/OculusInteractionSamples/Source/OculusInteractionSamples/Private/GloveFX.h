@@ -23,6 +23,7 @@ class UGloveFX : public UActorComponent
   UFUNCTION(BlueprintCallable, Category="Gloves")
   void UpdateHand(int32 Hand, bool bTracked, FVector Palm, FVector IndexTip, FVector MiddleTip, float DeltaSeconds);
   void UpdatePuffs(float DeltaSeconds, const FVector& Eye) { Puffs.Update(DeltaSeconds, Eye); }
+  void DissolveRing(const FVector& Palm, const FVector& Eye);
 
   // Returns false when the glove is too wet to spark; only a click comes out then.
   bool Snap(int32 Hand, const FVector& Where);

@@ -444,3 +444,76 @@ $project = (Resolve-Path MetaIsdkSample.uproject).Path
 - SnapFireball.cpp: Shake also on a snap that shatters spikes, and in PlayExplosion without a Shot (chained spikes). SnapFireball.h: forward declaration of UMaterialInstanceDynamic, SnapFireball.cpp: its include (single-file compile failed without them).
 - TunnelEffectsTest.cpp now measures the dimming after the blast, the flash rate and the spike chain. All 6 Alchemy tests passed on the 14:49 module; PIE in FMATunnel measured 100 % -> 8 % -> 100 %. The header/include lines came after that module and are only compile-checked.
 - Pending: look in the headset.
+
+## 2026-12-23 | Snap Barrage (multi-lock ultimate) | Claude Code
+- New Private/SnapBarrage.h/.cpp: FPointPose (index >= 0.88, others <= 0.65, 0.1 s hold), FMarkQueue (FIFO, max 5, 5 s, dwell 0.08 s, sentry stacking 0.32 s), USnapBarrage component on the pawn (aim, 7 degree cone, 1200 cm, line of sight from eye and fingertip, beam, circles, lock sound). Reuses M_GoldFilament, MI_CircleFire, S_CircleEquip; no new assets.
+- IsdkSamplePawnClass.h/.cpp: TrySnap -> SnapAtMarks takes one mark per snap. Other hand within 180 ms with marks left fires all of them, 0.03 s apart, at 60 % volume; the last mark on each sentry is a paired finisher, the ones before it are normal hits. With no marks left the second hand uses JoinSnap (150 ms) as before. UpdateBarrage clears marks on pouch open, clap, item held by the pointing hand, KO.
+- SnapFireball.h/.cpp: LockOn/FollowMark steer to the mark, extend the range beyond 918 cm and pass through other sentries and items. Walls, spikes and alchemy walls still block. JoinSnap now adds to ExtraFlightTime instead of overwriting it.
+- WallSpike.h/.cpp: added read-only IsSolid and GetAxis. No behaviour change.
+- Differences from the spec's assumptions: LastLeftCurl is the furthest finger, not all four, so a pointing left hand would have opened the pouch; Tick now holds it shut in that pose. A finished snap looks like pointing, so that hand cannot aim for 0.6 s after a snap.
+- Tests: new Private/SnapBarrageTest.cpp, Alchemy.Combat.SnapBarrage. MetaIsdkSampleEditor Win64 Development build succeeded, all 7 Alchemy tests passed. PIE in FMATunnel with simulated hands: 5 marks on two sentries and one sulfur, two-hand snap while facing away, three sentries down.
+- Not automated: the pouch and gesture gating inside Pawn Tick needs real hand data; only the pose rules behind it are tested. Pending headset: finger thresholds, aim steadiness, 180 ms window, sound, Quest performance of a full volley.
+
+## 2026-12-23 | Grab and pull locomotion | Claude review
+- Reference Movement.mp4 at 5–7 s: open, grip, pull toward body, release and alternate hands. Default Alchemy.GrabPull 1. Set Alchemy.GrabPull 0 in console for original fist walk.
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/: Public/FistWalk.h FGrabPull::Update and Combine, Public/IsdkSamplePawnClass.h PullHands and GripRings, Private/IsdkSamplePawnClass.cpp Tick and BeginPlay, Private/FistWalkTest.cpp.
+- Raw wrist relative to pawn excludes virtual movement and hand collision offsets. Ground plane opposite pull, 3 cm margin, gain 7, 520 cm/s cap. Either hand, strongest step wins. Open to release, tracking loss cancels, MI_CircleGeneric shows grip. Free hand keeps snap input. Reuses Walk collision. Legacy UpdateFistWalk remains available.
+- Win64 Development build and 8 Alchemy tests passed. Alchemy.Move.GrabPull covers 36/72/120 Hz, 25 cm over 0.5 s yields 154 cm, diagonal and cardinal directions, no doubling, no drift, tracking loss. Pending headset validation of grip threshold, grip ring, free-hand snap, clap, pouch and speed.
+
+## 2026-12-23 | Snap Barrage marks survive the pouch | Claude Code
+- User request, replaces the earlier rule that the pouch and a held item clear the marks. IsdkSamplePawnClass.cpp UpdateBarrage: an open pouch stops aiming on both hands and holds the 5 s countdown at full; it runs again when the pouch closes. Holding an item no longer clears marks, the countdown keeps running. Clap and KO still clear.
+- SnapBarrage.h/.cpp: FMarkQueue::Refresh, USnapBarrage::StopAiming. IsdkSamplePawnClass.h: friend class FSnapBarrageTest so the test can open the pouch.
+- SnapBarrageTest.cpp covers the pouch pause. Win64 Development build and all 8 Alchemy tests passed (includes Grab and pull). Pending headset check.
+
+## 2026-12-23 | Rectangular stone wave | Claude review
+- Reference AlphonsePilla.mp4 0.7–2.3 s. Attack ring ground and wall casts now use three staggered flat-topped stone blocks per site. AWallSpike name retained for targeting, chain and ring compatibility.
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/WallSpike.h/.cpp: CastFrom sets PillarPitch from spacing. Tick aligns boxes with travel, raises rear/main/front in 0.19 s, moves crest onto top and animates two blue edge filaments. Main strike uses oriented box sweep, all three block when raised. Shatter distributes debris without taper. Same 20 chips per group.
+- WallSpikeTest.cpp checks cube meshes, aligned tops and spacing on both surfaces. MetaIsdkSampleEditor Win64 Development module built. All eight Alchemy tests passed including FMATunnel collision, chain and SnapBarrage. Visual timing and brightness in headset still pending.
+
+## 2026-12-23 | Pillar emergence effects | Claude review
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/PillarBurst.h/.cpp, WallSpike.h/.cpp, WallSpikeTest.cpp. APillarBurst::Emit on rear/main/front at 0/35/70 ms via RiseBeats. Each slab emits two FSoftPuffs and four physics-only stone chips, temporary actor lifetime 1.45 s. No USpikeBlast damage on emergence. Spatial mono crunch, pitch variation and heavier terminal hit layered with S_WallRise.
+- Original generated impact edited for mono, onset and gain in SourceAudio/Pillar/S_PillarBurst.wav. Tools/PillarFX/import_pillar.py imports Content/Gloves/S_PillarBurst.uasset. Win64 Development module built and all 8 Alchemy tests passed including grouped FX counts, audio assets, no query collision. Pending headset mix, visuals and performance.
+- Research only, no inventory or input changes authorized. handtrackingchanging.mp4 shows two-finger poses and wrist color feedback at 3–5 s and 15–18 s, cross-hand interaction at 27–31 s. Idea for later evaluation: gate fast gesture selection behind clap, show wrist preview, keep physical pouch for consumables. Do not implement until requested.
+
+## 2026-12-23 | Gesture casting replaces ring selection | Claude review
+- User authorized gesture casting. Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/GestureCasting.cpp implements ReadPose, ProcessCasting, InitCastRings, ShowCast, RaiseCover, EndCast. Public/IsdkSamplePawnClass.h and Private/IsdkSamplePawnClass.cpp feed tracked joints, gate competing gestures and load sulfur only. Private/InventoryComponent.cpp sets one pouch slot, retaining quick slots. Old ring assets retained. Blueprint UpdateAlchemyHands lacks ring/pinky data so treats its manual samples as open palms.
+- Clap then separate, 4 seconds to cast. Each hand previews its own stable pose after 55 ms. Open = cyan wall, index+middle only = purple pillar wave, fist = red break, two open hands near floor = gold. Floor waits 150 ms for the second palm. Large wall scale 2 x 1.5 x 1.35. Grip locomotion, aiming, snap and new inventory pinches pause while armed. Default sulfur 6, one restored every 8 s below stock.
+- Private/RingTest.cpp checks inputs, dynamic material colors on both hands, single and paired coverage, one cast per clap, attack, destruction, timeout, pouch gate and sulfur refill. Win64 Development OculusInteractionSamples build, all 8 Alchemy tests passed. Pending headset tuning for gesture thresholds, contact timing and circle visibility.
+
+## 2026-12-23 | Two-finger lock to fist strike | Claude review
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Public/IsdkSamplePawnClass.h, Private/GestureCasting.cpp, Private/IsdkSamplePawnClass.cpp, Private/RingTest.cpp.
+- Hold the two-finger pose for .20 s after clap separation to set AttackHand and pulse the violet circle with an equip cue. Same-hand fist contact triggers AWallSpike::CastFrom with the knuckle sweep. Direct two-finger contact and unprimed red fist remain. Off-hand touches cannot consume a lock. Repeat claps refresh the four-second timer and preserve AttackHand. A successful free-hand snap while locked interrupts casting and fires. Timeout clears lock.
+- Win64 Development module build and all eight Alchemy automation tests passed. Rings tests cover both hands locking, tracking gap, repeated claps, violet fist, single wall wave hit without break and timeout. Check actual headset timing and off-hand snap interruption in FMATunnel.
+
+## 2026-12-23 | Normal snap hit: fire from the ground | Claude Code
+- User request with reference FlameSnapSlow.mp4 0-8 s: a normal hit on a body should be violent, rise from the floor and not look like a bomb, but stay below the finisher.
+- New Private/GroundFire.h/.cpp (AGroundFire::Raise): two upright flame sheets around the body (4.5 m and 2.6 m at power 1), 1.5 s, point light 15000 lm without shadows, smoke ring of 16 FSoftPuffs, S_FireJetRoarLoop fading. One fire per spot; a new hit replaces the old one. New Content/Gloves/M_GroundFire.uasset, source Tools/FireFX/import_ground_fire.py.
+- SnapFireball.cpp: an unpaired, non-final hit on AFireSentry uses it instead of ABlastCloud, M_SnapNova and the burst sprite. Applies to palm fire and single barrage shots too. Finisher, sulfur, walls, spikes and platforms unchanged. Scorch code moved to the static ABlastCloud::MarkFloor.
+- SnapWallTest.cpp: only the finisher shows a nova (was one per hit); checks fire at the feet, sheets on the floor, no collision, size and light below the finisher, one fire for quick hits. Win64 Development build and all 8 Alchemy tests passed; pictures compared with the clip in FMATunnel PIE.
+- Pending headset: brightness at close range, loudness of the roar, Quest performance.
+
+## 2026-12-23 | Shared gesture lock | Claude review
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/ Public/IsdkSamplePawnClass.h and Private/IsdkSamplePawnClass.cpp feed FCastHand.PalmNormal and protect SelectorHand from snap interrupts. A successful free-hand snap can still cancel.
+- Private/GestureCasting.cpp ProcessCasting, ShowCast, EndCast use one LockedPower for both rings. After clap hold V or fist 0.20 s (purple attack or red break), palm forward/down 0.35 s (blue cover), or both palms down 0.25 s (gold wide cover). Either hand may release with open palm, fist or V. Gold needs floor. Attack uses level geometry. Repeat clap refreshes, timeout 4 s. Quick casts retained.
+- Private/RingTest.cpp covers cross-hand casts, single palm gold, lock persistence, wave hits and timeout. Win64 Development editor module built, Alchemy.* 8/8 passed.
+- Headset QA pending in FMATunnel. Check left V to right palm wall attack and reverse, passive palm or fist selection after clap, snap interrupts, and thresholds. No inventory or map edits required.
+
+## 2026-12-23 | Big blast: impact frame, white-out, view shake | Claude Code
+- User request with reference FlameSnapSlow.mp4 12-15 s: big explosions should flash hard, have an impact frame that affects the player's camera, and shake it.
+- New Private/BigBlast.h/.cpp. ABigBlast: 0.125 s fire spiral, 0.075 s dark two-ink frame with speed lines, white sphere that tears into fire, 110000 lm light. Veil is a no-depth-test sphere around the eyes, so it works in stereo and without mobile HDR (no post process). UBlastShake is a UCameraModifier, 0.5 s, at most 4 cm, no rotation in a headset; pawn and hands do not move.
+- Photosensitivity: one flash per 1.1 s at most (ABigBlast::MinGap, keep it); further big blasts in that time use the old nova. Alchemy.BlastFlash and Alchemy.BlastShake (0 to 1) scale the effects. Both fade with distance, 5 to 25 m.
+- SnapFireball.h/.cpp: BeginFinish for the fifth hit and two-hand snaps. Eruption now follows 0.2 s after impact (was 0.095) and removes leftover AGroundFire at the target. The giant blast of a sulfur chain uses it too, dark frame first. Sound, ragdoll, shockwave, debris unchanged.
+- New Content/Gloves/M_BigBlast.uasset, M_BlastVeil.uasset, source Tools/FireFX/import_big_blast.py.
+- SnapWallTest.cpp: one big blast per finisher, dark then bright then gone, no second flash, shake bounded and back to zero. Win64 Development build and all 8 Alchemy tests passed; pictures compared with the clip in FMATunnel PIE, view offset measured up to 2.6 cm.
+- Pending headset: whether the shake reaches the HMD view and feels fine, flash comfort, Quest performance (large overdraw for about 1 s).
+
+## Gesture unlock / cancel proposal | design only, pending playtest
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/GestureCasting.cpp (ReadPose, ProcessCasting, EndCast), Public/IsdkSamplePawnClass.h (FCastHand, PointHold, LockedPower), Private/RingTest.cpp.
+- Detect index alone extended, other three curled, explicitly separate from None / missing tracking. Either hand points for 0.15 s to clear LockedPower, SelectorHand, pending contacts and pose timers, retain bWallReady and refresh CastTime once. Show white rings. Keep pointing with same hand to 0.45 s total for EndCast even if initially unlocked.
+- Suppress casting during point, require a fresh selection after unlock so a resting palm cannot take over. Do not accumulate across lost tracking or different hands. Check snap arbitration in Private/IsdkSamplePawnClass.cpp. Keep ordinary cross-hand casts, re-clap refresh, inventory, locomotion and 4 s fallback.
+- Acceptance: purple to red without clap, cancel gold without spawn, no short accidental unlock during fist transition, movement back after cancel.
+
+## 2026-12-23 | Index unlock and cancel implemented | Claude review
+- Root Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/. Public/IsdkSamplePawnClass.h, Private/IsdkSamplePawnClass.cpp and Private/GestureCasting.cpp. ReadPose detects index alone. ProcessCasting uses PointHold per hand while armed. UnlockAt 0.15 s clears buffered touches and lock via ResetSelection, keeps the clap and refreshes timeout. Change pose before 0.45 s to reselect. CancelAt 0.45 s total calls EndCast. Release index before barrage aiming. RestingPose prevents stale signs immediately relocking.
+- ShowCast shrinks white circles. InitCastRings loads S_CircleEquip and S_CircleFizzle, pitched for unlock and cancel. Private/GloveFX.h/.cpp DissolveRing emits 9 light motes per tracked palm from the existing pool. Private/WaterLeak.cpp leaves Drips unassigned and inactive, assets retained, wetness unchanged.
+- Private/RingTest.cpp and Private/TunnelEffectsTest.cpp. Win64 Development MetaIsdkSampleEditor module succeeded, all 8 Alchemy tests passed on FMATunnel (-nosound, asset loads checked). Pending VR QA for timing, actual mix, grab and snap transitions, and release before aiming again.

@@ -2,6 +2,55 @@
 #include "FistWalk.h"
 #include "Misc/AutomationTest.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGrabPullTest, "Alchemy.Move.GrabPull",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FGrabPullTest::RunTest(const FString&)
+{
+  for (float Rate : {36.f,72.f,120.f})
+  {
+    const float Dt = 1.f/Rate;
+    for (FVector Axis : {FVector::ForwardVector,-FVector::ForwardVector,FVector::RightVector,
+                         -FVector::RightVector,FVector(.6,.8,0)})
+    {
+      FGrabPull Hand;
+      FVector Wrist(48,-14,-30);
+      auto Sample = [&](float Curl, bool bTracked = true)
+      {
+        return Hand.Update(Dt,bTracked,Curl,Wrist,Wrist);
+      };
+      Sample(.5f);
+      TestFalse(TEXT("No grip on startup"),Hand.IsGripping());
+      for (int32 I=0; I<Rate*.1f; ++I) Sample(1.1f);
+      Sample(.5f);
+      TestTrue(TEXT("Closed after open grips"),Hand.IsGripping());
+      Wrist.Z -= 10.;
+      TestTrue(TEXT("Vertical motion ignored"),Sample(.5f).IsZero());
+      const int32 Frames = FMath::RoundToInt(Rate*.5f);
+      FVector Total = FVector::ZeroVector;
+      for (int32 I=0; I<Frames; ++I)
+      {
+        Wrist -= Axis*(25./Frames);
+        const FVector Step = Sample(.5f);
+        TestTrue(TEXT("Speed cap"),Step.Size() <= FGrabPull::MaxSpeed*Dt+.001);
+        TestTrue(TEXT("Two grips cannot double speed"),FGrabPull::Combine(Step,Step).Equals(Step));
+        Total += Step;
+      }
+      TestTrue(TEXT("25 cm pull travels 154 cm"),Total.Equals(Axis*154.,.01));
+      TestTrue(TEXT("Holding still stops"),Sample(.5f).IsNearlyZero());
+      TestTrue(TEXT("Open releases"),Sample(1.1f).IsZero() && !Hand.IsGripping());
+      for (int32 I=0; I<Rate*.1f; ++I) Sample(1.1f);
+      Sample(.5f);
+      Wrist.X += 1.;
+      TestTrue(TEXT("Tremor ignored"),Sample(.5f).IsZero());
+      TestTrue(TEXT("Loss cancels grip"),Sample(.5f,false).IsZero() && !Hand.IsGripping());
+      Wrist.X += 30.;
+      TestTrue(TEXT("Reacquiring a fist never jumps"),Sample(.5f).IsZero() && !Hand.IsGripping());
+    }
+  }
+  return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFistWalkTest, "Alchemy.Move.FistWalk",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

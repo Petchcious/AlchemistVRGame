@@ -36,6 +36,8 @@ class AInventoryItemActor;
 class AWristPouch;
 class UInventoryComponent;
 class UGloveFX;
+class USnapBarrage;
+struct FBarrageMark;
 
 UCLASS()
 class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public IIsdkConsoleReceiver
@@ -66,6 +68,10 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   UFUNCTION(BlueprintCallable, Category="Alchemy")
   bool TrySnap(FVector SnapLocation, bool bLeft);
 
+  // Aims, keeps and shows the marks, and sends off a running volley.
+  UFUNCTION(BlueprintCallable, Category="Alchemy")
+  void UpdateBarrage(float DeltaSeconds);
+
   // Called to bind functionality to input
   virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
 
@@ -85,6 +91,9 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Alchemy")
   TObjectPtr<UGloveFX> Gloves;
 
+  UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Alchemy")
+  TObjectPtr<USnapBarrage> Barrage;
+
  private:
   struct FTrackedSnapHand
   {
@@ -98,6 +107,21 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   double PendingUntil = 0.;
   bool bPendingLeft = false;
 
+  // Snap barrage: one snap per mark, or both hands within the window for all of them.
+  struct FVolleyShot
+  {
+    TWeakObjectPtr<AActor> Actor;
+    FVector LocalOffset;
+    FVector From;
+    float Delay = 0.f;
+    bool bFinisher = false;
+  };
+  TArray<FVolleyShot> Volley;
+  double VolleyUntil = 0.;
+  bool bVolleyLeft = false;
+  bool SnapAtMarks(const FVector& From, bool bLeft);
+  class ASnapFireball* LaunchAtMark(const FBarrageMark& Mark, const FVector& From, bool bFinisher, float Volume);
+
   UPROPERTY(Transient)
   TArray<TObjectPtr<USoundBase>> FingerSnapSounds;
 
@@ -106,6 +130,37 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
 
   bool bPalmsTogether = false;
   bool bWallReady = false;
+  friend class FRingTest;
+  enum class ECastPose : uint8 { None, Create, Attack, Break, GreatWall, Point };
+  struct FCastHand
+  {
+    bool Tracked = false;
+    FVector Palm = FVector::ZeroVector, Index = FVector::ZeroVector, Middle = FVector::ZeroVector;
+    FVector Knuckle = FVector::ZeroVector;
+    ECastPose Pose = ECastPose::None;
+    FVector PalmNormal = FVector::ZeroVector;
+  };
+  static ECastPose ReadPose(const FVector4& Fingers);
+  void ProcessCasting(const FCastHand (&Hands)[2], float Dt);
+  void InitCastRings();
+  void ShowCast(int32 Side, ECastPose Pose, FVector Palm, FVector Eye);
+  void EndCast();
+  bool RaiseCover(const FHitResult& Hit, bool bWide);
+  UPROPERTY(Transient)
+  TArray<TObjectPtr<UStaticMeshComponent>> CastRings;
+  ECastPose CastCandidate[2] = {};
+  float PoseAge[2] = {};
+  float CastTime = 0.f, FeedbackTime = 0.f, PairTime = 0.f;
+  ECastPose LockedPower = ECastPose::None;
+  int32 SelectorHand = INDEX_NONE; // Only used to protect the selector from accidental snap cancellation.
+  float PalmHold[2] = {}, GoldHold = 0.f;
+  float LockFlash = 0.f;
+  float PointHold[2] = {};
+  ECastPose RestingPose[2] = {};
+  bool bWaitPointRelease[2] = {};
+  void ResetSelection();
+  int32 FirstPalm = INDEX_NONE;
+  FHitResult FirstFloor;
 
   UPROPERTY(Transient)
   TObjectPtr<class UVRMannequin> Body;
@@ -197,6 +252,7 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   float ClapQuiet = 0.f;  // Claps are ignored this long after inventory use.
   float LastLeftCurl = 2.f;
   bool bPouchOpen = false;
+  friend class FSnapBarrageTest;
 
   UPROPERTY(Transient)
   TObjectPtr<AWristPouch> Pouch;
@@ -208,6 +264,9 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   TObjectPtr<USoundBase> PouchStoreSound;
 
   void Walk(const FVector& Direction, float Speed, float DeltaSeconds);
+  FGrabPull PullHands[2];
+  UPROPERTY(Transient)
+  TArray<TObjectPtr<UStaticMeshComponent>> GripRings;
   FFistWalk FistWalks[2];  // 0 left, 1 right. Only one walks at a time.
   bool bWalking = false;
 };

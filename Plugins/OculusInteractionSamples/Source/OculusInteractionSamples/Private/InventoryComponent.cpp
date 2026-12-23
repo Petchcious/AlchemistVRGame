@@ -5,7 +5,7 @@
 UInventoryComponent::UInventoryComponent()
 {
   PrimaryComponentTick.bCanEverTick = false;
-  PouchSlots.SetNum(4);  // Three rings and sulfur.
+  PouchSlots.SetNum(1);  // One stack of throwable sulfur.
   QuickSlots.SetNum(2);
 }
 

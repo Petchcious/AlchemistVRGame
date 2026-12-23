@@ -3,6 +3,8 @@
 #include "WallSpike.h"
 #include "FireSentry.h"
 #include "FinisherWave.h"
+#include "GroundFire.h"
+#include "BigBlast.h"
 #include "InventoryItemActor.h"
 #include "TunnelMood.h"
 #include "Camera/PlayerCameraManager.h"
@@ -77,6 +79,16 @@ AActor* SpawnFlash(UWorld& World, FVector Position, float Lifetime)
 }
 }
 
+static void StartLook(UStaticMeshComponent& Mesh, bool bIce)
+{
+  if (auto* Look = Mesh.CreateDynamicMaterialInstance(0))
+  {
+    Look->SetScalarParameterValue(TEXT("Born"), Mesh.GetWorld()->GetTimeSeconds());
+    Look->SetScalarParameterValue(TEXT("Seed"), FMath::FRand());
+    Look->SetScalarParameterValue(TEXT("Ice"), bIce ? 1.f : 0.f);
+  }
+}
+
 ABlastCloud::ABlastCloud()
 {
   PrimaryActorTick.bCanEverTick = true;
@@ -117,17 +129,7 @@ void ABlastCloud::Init(float Diameter, bool bIce)
 {
   const FVector Origin = GetActorLocation();
   SetLifeSpan(3.8f);
-  const float Seed = FMath::FRand();
-  auto Animate = [&](UStaticMeshComponent* Mesh)
-  {
-    if (auto* Mat = Mesh->CreateDynamicMaterialInstance(0))
-    {
-      Mat->SetScalarParameterValue(TEXT("Born"), GetWorld()->GetTimeSeconds());
-      Mat->SetScalarParameterValue(TEXT("Seed"), Seed);
-      Mat->SetScalarParameterValue(TEXT("Ice"), bIce ? 1.f : 0.f);
-    }
-  };
-  Animate(Cloud);
+  StartLook(*Cloud, bIce);
   if (const auto* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0))
   {
     const float Distance = FVector::Distance(Camera->GetCameraLocation(), Origin);
@@ -139,25 +141,30 @@ void ABlastCloud::Init(float Diameter, bool bIce)
   }
   SetActorLocation(Origin + FVector::UpVector * (Cloud->GetComponentScale().X * 12.));
   FaceView();
+  MarkFloor(*GetWorld(), Origin, Diameter, bIce);
+}
 
+void ABlastCloud::MarkFloor(UWorld& World, const FVector& Origin, float Diameter, bool bIce)
+{
+  const auto& Assets = *GetDefault<ABlastCloud>();
   // Only mark stable ground. A shattered wall or a ragdoll must not carry the stain.
   FHitResult Floor;
-  if (!Scorch || !GetWorld()->LineTraceSingleByObjectType(Floor, Origin + FVector::UpVector * 18.,
+  if (!Assets.Scorch || !World.LineTraceSingleByObjectType(Floor, Origin + FVector::UpVector * 18.,
       Origin - FVector::UpVector * 360., FCollisionObjectQueryParams(ECC_WorldStatic)) ||
       Floor.ImpactNormal.Z < .72 || Cast<AAlchemyWall>(Floor.GetActor())) return;
-  if (AActor* Mark = SpawnFlash(*GetWorld(), Floor.ImpactPoint + Floor.ImpactNormal * .6, 10.f))
+  if (AActor* Mark = SpawnFlash(World, Floor.ImpactPoint + Floor.ImpactNormal * .6, 10.f))
   {
     auto* Patch = NewObject<UStaticMeshComponent>(Mark);
     Patch->SetupAttachment(Mark->GetRootComponent());
-    Patch->SetStaticMesh(Cloud->GetStaticMesh());
-    Patch->SetMaterial(0, Scorch);
+    Patch->SetStaticMesh(Assets.Cloud->GetStaticMesh());
+    Patch->SetMaterial(0, Assets.Scorch);
     Patch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Patch->SetCastShadow(false);
     Patch->SetRelativeRotation(FRotationMatrix::MakeFromZ(Floor.ImpactNormal).ToQuat());
     Patch->SetRelativeScale3D(FVector(Diameter * .006));
-    Animate(Patch);
     Patch->RegisterComponent();
-    PlayFading(Smoulder, Patch, .45f, 6.f);
+    StartLook(*Patch, bIce);
+    PlayFading(Assets.Smoulder, Patch, .45f, 6.f);
   }
 }
 
@@ -272,6 +279,57 @@ UStaticMeshComponent* ASnapFireball::CreateTrail()
   return Trail;
 }
 
+void ASnapFireball::LockOn(const FBarrageMark& Mark, FVector From, float InVolume)
+{
+  Lock = Mark;
+  Volume = InVolume;
+  FVector Point;
+  if (FMarkQueue::Locate(Lock, Point))
+  {
+    // Marks reach further than a free shot. Leave room for a target that walks away.
+    ExtraFlightTime = FMath::Max(0.f, float(FVector::Distance(From, Point) + 200.) / GetFlightSpeed() - GetFlightDuration());
+  }
+}
+
+void ASnapFireball::FollowMark()
+{
+  if (Lock.Actor.IsExplicitlyNull())
+  {
+    return;
+  }
+  FVector Point;
+  if (!FMarkQueue::Locate(Lock, Point))
+  {
+    // Someone else got it first. Fly on as a plain shot.
+    Lock = {};
+    bPaired = false;
+    return;
+  }
+  const FVector Way = Point - GetActorLocation();
+  if (Way.Size() > 30.)
+  {
+    SetActorRotation(Way.Rotation());
+  }
+}
+
+void ASnapFireball::BeginFinish(FVector Center, FVector Front)
+{
+  // Hold only the projectile, never the VR camera or the simulation.
+  SetActorHiddenInGame(true);
+  SetActorLocation(Center);
+  FinishDelay = ABigBlast::WindUp;
+  // Leftover fire of the last hit would light up the dark frame.
+  for (TActorIterator<AGroundFire> It(GetWorld()); It; ++It)
+  {
+    if (FVector::Dist2D(It->GetActorLocation(), Center) < 150.) It->Destroy();
+  }
+  bBigBlast = ABigBlast::Raise(*GetWorld(), Center, ArcData.G > .5f, FinishDelay) != nullptr;
+  if (!bBigBlast)
+  {
+    ImpactFrame(Front, 460.f);
+  }
+}
+
 bool ASnapFireball::JoinSnap(FVector OtherHand)
 {
   if (!bSnapArc || bPaired || bHostile || FinishDelay > 0.f || IsActorBeingDestroyed()) return false;
@@ -297,7 +355,7 @@ bool ASnapFireball::JoinSnap(FVector OtherHand)
   SecondOrigin = OtherHand;
   JoinStart = FlightTime;
   JoinEnd = FlightTime + .072f;
-  ExtraFlightTime = FMath::Max(0.f, JoinEnd - JoinStart - float(Ahead)/GetFlightSpeed());
+  ExtraFlightTime += FMath::Max(0.f, JoinEnd - JoinStart - float(Ahead)/GetFlightSpeed());
   bPaired = true;
   if (ArcInstance)
   {
@@ -367,7 +425,10 @@ void ASnapFireball::Tick(float DeltaSeconds)
     if (FinishDelay <= 0.f)
     {
       const FVector Front = GetActorLocation() - GetActorForwardVector() * 46.;
-      ImpactFrame(Front, 1050.f, true);
+      if (!bBigBlast)
+      {
+        ImpactFrame(Front, 1050.f, true);
+      }
       Erupt(GetActorLocation(), true);
       if (auto* Victim = FinisherTarget.Get())
       {
@@ -380,12 +441,28 @@ void ASnapFireball::Tick(float DeltaSeconds)
   }
   const float Duration = GetFlightDuration();
   const bool bJoining = JoinEnd > 0.f;
+  if (!bJoining)
+  {
+    FollowMark();
+  }
   const float Step = FMath::Min(DeltaSeconds, (bJoining ? JoinEnd : Duration) - FlightTime);
   const FVector Start = GetActorLocation();
   const FVector End = bJoining ? FMath::Lerp(Start, JoinPoint, FMath::Min(1.f, Step/(JoinEnd-FlightTime)))
                               : Start + GetActorForwardVector() * GetFlightSpeed() * Step;
   FCollisionQueryParams Query(SCENE_QUERY_STAT(SnapFireball), false, this);
   Query.AddIgnoredActor(GetOwner());
+  if (const AActor* Marked = Lock.Actor.Get())
+  {
+    // Slip past other targets. Walls still stop the shot.
+    for (TActorIterator<AFireSentry> It(GetWorld()); It; ++It)
+    {
+      if (*It != Marked) Query.AddIgnoredActor(*It);
+    }
+    for (TActorIterator<AInventoryItemActor> It(GetWorld()); It; ++It)
+    {
+      if (*It != Marked) Query.AddIgnoredActor(*It);
+    }
+  }
   FHitResult Hit;
   // Sweep the full frame distance so fast shots also hit thin surfaces.
   if (GetWorld()->SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_Visibility,
@@ -406,32 +483,36 @@ void ASnapFireball::Tick(float DeltaSeconds)
       const FVector Center = Enemy->GetActorLocation();
       const bool bFinal = Enemy->RegisterSnap(bPaired);
       Power = bFinal ? 1.f : .67f + .14f * Enemy->GetStacks();
-      ImpactFrame(Hit.ImpactPoint - GetActorForwardVector() * 12., bFinal ? 460.f : 235.f * Power);
+      const FVector Front = Hit.ImpactPoint - GetActorForwardVector() * 12.;
       if (bFinal)
       {
-        // Hold only the projectile, never the VR camera or the simulation.
-        SetActorHiddenInGame(true);
-        SetActorLocation(Center);
         FinisherTarget = Enemy;
-        FinishDelay = .095f;
+        BeginFinish(Center, Front);
         return;
       }
+      ImpactFrame(Front, 235.f * Power);
     }
     if (Enemy && !bHostile)
     {
       const FVector Front = Hit.ImpactPoint - GetActorForwardVector() * 24.;
       Enemy->PulseFirelight(Front, ArcData.G > .5f, false);
-      ImpactFrame(Front, 420.f * Power, true);
+      if (!bPaired)
+      {
+        // Fire climbs from the floor instead of bursting at the point of impact.
+        const FVector Body = Enemy->GetActorLocation();
+        AGroundFire::Raise(*GetWorld(), Body, Body - FVector::UpVector * 135., Power, ArcData.G > .5f);
+        UGameplayStatics::PlaySoundAtLocation(this, BlastSounds[FMath::RandHelper(BlastSounds.Num())],
+            Hit.ImpactPoint, .8f * Volume, VaryPitch());
+        Destroy();
+        return;
+      }
     }
     const bool bPlatformHit = !bHostile && Wall && Wall->IsPlatform();
     if (bPaired && !bHostile)
     {
-      ImpactFrame(Hit.ImpactPoint - GetActorForwardVector()*12.,460.f);
       if (Wall) Wall->Shatter(Hit);
       if (Spike) Spike->Shatter(Hit, true);
-      SetActorHiddenInGame(true);
-      SetActorLocation(Hit.ImpactPoint + Hit.ImpactNormal * 3.);
-      FinishDelay = .095f;
+      BeginFinish(Hit.ImpactPoint + Hit.ImpactNormal * 3., Hit.ImpactPoint - GetActorForwardVector() * 12.);
       return;
     }
     if (bPlatformHit)
@@ -576,7 +657,10 @@ void ASnapFireball::SulfurStep(int32 Step)
   SetFlame(Step % 2 == 0);
   if (Step == 0)
   {
-    ImpactFrame(Center, bGiant ? 1050.f : 560.f, true);
+    if (!bGiant || !ABigBlast::Raise(*GetWorld(), Center, true, ABigBlast::DarkSeconds))
+    {
+      ImpactFrame(Center, bGiant ? 1050.f : 560.f, true);
+    }
     Erupt(Center, bGiant);
     if (!bGiant)
     {
@@ -621,7 +705,7 @@ void ASnapFireball::Erupt(FVector Center, bool bFinisher)
   DetonateSulfur(*this, Center, 480.f, .16f);
   // The finisher keeps the clip's own explosion at its original pitch.
   UGameplayStatics::PlaySoundAtLocation(this, bFinisher ? FinisherSound : EruptSound, Center,
-      bFinisher ? 1.f : .9f, bFinisher ? 1.f : VaryPitch());
+      (bFinisher ? 1.f : .9f) * Volume, bFinisher ? 1.f : VaryPitch());
   AActor* Flash = SpawnFlash(*GetWorld(), Center, bFinisher ? 1.65f : 1.15f);
   if (!Flash)
   {
@@ -673,5 +757,5 @@ void ASnapFireball::PlayExplosion(AActor& Source, const FHitResult& Hit, const A
     AddFireSprite(*Flash, FX.Fire, FVector::ZeroVector, 160.0f * FX.Power, 0.39f, true);
   }
   UGameplayStatics::PlaySoundAtLocation(&Source, FX.BlastSounds[FMath::RandHelper(FX.BlastSounds.Num())],
-      Hit.ImpactPoint, .75f, VaryPitch());
+      Hit.ImpactPoint, .75f * FX.Volume, VaryPitch());
 }

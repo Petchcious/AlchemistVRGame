@@ -1,4 +1,5 @@
 #include "WallSpike.h"
+#include "PillarBurst.h"
 #include "SnapFireball.h"
 #include "AlchemyWall.h"
 #include "FireSentry.h"
@@ -16,7 +17,7 @@ AWallSpike::AWallSpike()
   PrimaryActorTick.bCanEverTick = true;
   SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Touch")));
   static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane.Plane"));
-  static ConstructorHelpers::FObjectFinder<UStaticMesh> Cone(TEXT("/Engine/BasicShapes/Cone.Cone"));
+  static ConstructorHelpers::FObjectFinder<UStaticMesh> Block(TEXT("/Engine/BasicShapes/Cube.Cube"));
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> Arc(TEXT("/Game/Gloves/M_WallArc.M_WallArc"));
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> Thread(TEXT("/Game/Gloves/M_FlashFilament.M_FlashFilament"));
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> Stone(TEXT("/Game/Gloves/M_AlchemyStone.M_AlchemyStone"));
@@ -36,8 +37,14 @@ AWallSpike::AWallSpike()
   Trail = Piece(TEXT("Current"), Plane.Object, Thread.Object);
   Crest->SetCastShadow(false);
   Trail->SetCastShadow(false);
-  for (FName Name : {FName("Lance"), FName("ShardA"), FName("ShardB")})
-    Spikes.Add(Piece(Name, Cone.Object, Stone.Object));
+  for (FName Name : {FName("MainPillar"), FName("RearPillar"), FName("FrontPillar")})
+    Spikes.Add(Piece(Name, Block.Object, Stone.Object));
+  for (FName Name : {FName("ArcLeft"), FName("ArcRight")})
+  {
+    auto* Bolt = Piece(Name, Plane.Object, Thread.Object);
+    Bolt->SetCastShadow(false);
+    Bolts.Add(Bolt);
+  }
 }
 
 AWallSpike* AWallSpike::CastFrom(AActor& Caster, const FHitResult& Surface, FVector Eye, FVector Look)
@@ -107,6 +114,9 @@ AWallSpike* AWallSpike::CastFrom(AActor& Caster, const FHitResult& Surface, FVec
   // Measure along the surface, not across the corridor to the target.
   const double Distance = FVector::VectorPlaneProject(Wave->Path.Last()-Origin,ProbeAxis).Size2D();
   const int32 Count = FMath::Clamp(FMath::RoundToInt(Distance/205.),1,6);
+  Wave->PillarPitch = FMath::Clamp(Distance/(3.*Count),28.,80.);
+  // Keep the rear edge clear of the caster on short casts.
+  Wave->PillarPitch = FMath::Min(Wave->PillarPitch,float((Distance-45.)/1.5));
   if (Count > 1)
   {
     // Only the leading wave draws a trail. Each site owns its collision and blast.
@@ -134,6 +144,7 @@ AWallSpike* AWallSpike::CastFrom(AActor& Caster, const FHitResult& Surface, FVec
       auto* Site = World->SpawnActor<AWallSpike>(Base,FRotator::ZeroRotator,Params);
       if (!Site) continue;
       Site->Normal = N;
+      Site->PillarPitch = Wave->PillarPitch;
       Site->bIntermediate = true;
       Site->Path = {Origin,Base};
       Site->Travel = Wave->Travel*Fraction;
@@ -193,14 +204,23 @@ void AWallSpike::Tick(float DeltaSeconds)
   }
   if (Phase <= 0.f) return;
   const FVector Base = Path.Last();
-  if (Extended == 0.f && Rise) UGameplayStatics::PlaySoundAtLocation(this,Rise,Base,bIntermediate ? .55f : 1.f);
-  const float Next = Reach * FMath::SmoothStep(0.f,.19f,Phase);
+  const FQuat Frame = FRotationMatrix::MakeFromZX(Strike,Base-Path[0]).ToQuat();
+  if (RiseBeats == 0)
+  {
+    RiseFX = GetWorld()->SpawnActor<APillarBurst>(Base,Frame.Rotator());
+    if (Rise) UGameplayStatics::PlaySoundAtLocation(this,Rise,Base,bIntermediate ? .24f : .55f,.9f);
+  }
+  const FVector Along = Frame.GetAxisX();
+  const FVector Across = Frame.GetAxisY();
+  constexpr float MainStart = .035f, FrontStart = .07f;
+  const float Next = Reach * FMath::SmoothStep(MainStart,.17f,Phase);
   if (!bStruck && Next > Extended)
   {
     FCollisionQueryParams Query(SCENE_QUERY_STAT(StoneLance),false,GetOwner());
     FHitResult Hit;
-    if (GetWorld()->SweepSingleByChannel(Hit,Base+Strike*FMath::Max(15.f,Extended),
-        Base+Strike*FMath::Max(15.f,Next),FQuat::Identity,ECC_Visibility,FCollisionShape::MakeSphere(12.f),Query))
+    if (GetWorld()->SweepSingleByChannel(Hit,Base+Strike*FMath::Max(6.f,Extended),
+        Base+Strike*FMath::Max(6.f,Next),Frame,ECC_Visibility,
+        FCollisionShape::MakeBox(FVector(PillarPitch*.46,39.,3.)),Query))
     {
       bStruck = true;
       if (auto* Enemy = Cast<AFireSentry>(Hit.GetActor()))
@@ -213,22 +233,30 @@ void AWallSpike::Tick(float DeltaSeconds)
     }
   }
   Extended = FMath::Min(Next,Reach);
-  const float Length = Extended;
-  const FVector Side = FVector::CrossProduct(FVector::UpVector,Normal.Z >= .8 ? Base-Path[0] : Strike).GetSafeNormal();
+  // Three flat tops follow the wave in order, keeping a constant footprint as they rise.
+  const float Rear = Reach*.72f*FMath::SmoothStep(0.f,.13f,Phase);
+  const float Front = Reach*(bIntermediate ? .93f : .81f)*FMath::SmoothStep(FrontStart,.19f,Phase);
+  const float Heights[] = {Extended,Rear,Front};
+  const float Offsets[] = {0.f,-PillarPitch,PillarPitch};
+  const float Widths[] = {94.f,78.f,86.f};
+  constexpr float Starts[] = {0.f,MainStart,FrontStart};
+  constexpr int32 Order[] = {1,0,2};
+  while (RiseBeats < 3 && Phase >= Starts[RiseBeats])
+  {
+    const int32 I = Order[RiseBeats];
+    if (auto* FX = RiseFX.Get())
+      FX->Emit(Base+Along*Offsets[I],Widths[I]*.5f,RiseBeats,!bIntermediate);
+    ++RiseBeats;
+  }
   for (int32 I=0; I<Spikes.Num(); ++I)
   {
     auto* Spike = Spikes[I].Get();
     if (!Spike->GetStaticMesh()) continue;
-    Spike->SetVisibility(Length>1.);
+    const double Size = Heights[I];
+    Spike->SetVisibility(Size>1.);
     if (!Spike->IsVisible()) continue;
-    const FVector Root = Base + Side*(I==0 ? 0. : I==1 ? 32. : -32.);
-    const FVector Axis = (Strike+Side*(I==0 ? 0. : I==1 ? .13 : -.13)).GetSafeNormal();
-    const double Size = I==0 ? Length : Length*.61;
-    const double Width = (I==0 ? 1.02 : .55)*FMath::Min(1.,Size/65.);
-    const FBox Box = Spike->GetStaticMesh()->GetBoundingBox();
-    const double Scale = Size/Box.GetSize().Z;
-    Spike->SetWorldTransform(FTransform(FRotationMatrix::MakeFromZ(Axis).ToQuat(),
-        Root-Axis*(Box.Min.Z*Scale),FVector(Width,Width,Scale)));
+    const FVector Center = Base + Along*Offsets[I] + Strike*(Size*.5);
+    Spike->SetWorldTransform(FTransform(Frame,Center,FVector(PillarPitch-2.,Widths[I],Size)*.01));
     if (Phase >= .19f && !Spike->IsCollisionEnabled())
     {
       Spike->SetGenerateOverlapEvents(false);
@@ -236,12 +264,36 @@ void AWallSpike::Tick(float DeltaSeconds)
       Spike->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
     }
   }
+  Crest->SetWorldLocation(Base+Strike*(Extended+3.));
+  // Two blue filaments climb the exposed rear corners as the crest passes.
+  for (int32 I=0; I<Bolts.Num(); ++I)
+  {
+    auto* Bolt = Bolts[I].Get();
+    if (Phase >= .31f) { Bolt->SetVisibility(false); continue; }
+    if (!Bolt->IsVisible())
+    {
+      if (auto* FX = Bolt->CreateDynamicMaterialInstance(0))
+      {
+        FX->SetScalarParameterValue(TEXT("Born"),GetWorld()->GetTimeSeconds());
+        FX->SetScalarParameterValue(TEXT("Ice"),1.f);
+        FX->SetScalarParameterValue(TEXT("Seed"),I*.43f);
+      }
+      Bolt->SetVisibility(true);
+    }
+    const double Sign = I ? 1. : -1.;
+    const FVector Foot = Base-Along*(PillarPitch*1.55)+Across*(Sign*33.);
+    const FVector Top = Base-Along*(PillarPitch*.52)+Across*(Sign*53.)+Strike*(FMath::Max(Rear,Extended)+16.);
+    Bolt->SetWorldTransform(FTransform(FRotationMatrix::MakeFromXZ(Top-Foot,-Along+Across*Sign).ToQuat(),
+        (Foot+Top)*.5,FVector((Top-Foot).Size()*.01,.48,1.)));
+  }
   // Keep the stones for this level without per-frame work or further hits.
   if (Phase >= .34f)
   {
     SetActorTickEnabled(ChainDelay > 0.f);
     Crest->DestroyComponent();
     Trail->DestroyComponent();
+    for (auto& Bolt : Bolts) Bolt->DestroyComponent();
+    Bolts.Empty();
     CrestFX = nullptr;
     Path.Empty();
   }
@@ -291,6 +343,23 @@ void AWallSpike::IgniteNeighbors(FVector Impact)
   }
 }
 
+bool AWallSpike::IsSolid() const
+{
+  return !IsActorBeingDestroyed() && GetActorEnableCollision() && !Spikes.IsEmpty() &&
+      Spikes[0]->IsVisible() && Spikes[0]->IsQueryCollisionEnabled();
+}
+
+bool AWallSpike::GetAxis(FVector& OutRoot, FVector& OutTip) const
+{
+  if (!IsSolid() || !Spikes[0]->GetStaticMesh()) return false;
+  const FBox Box = Spikes[0]->GetStaticMesh()->GetBoundingBox();
+  const FVector Center = Box.GetCenter();
+  const FTransform& Pose = Spikes[0]->GetComponentTransform();
+  OutRoot = Pose.TransformPosition(FVector(Center.X,Center.Y,Box.Min.Z));
+  OutTip = Pose.TransformPosition(FVector(Center.X,Center.Y,Box.Max.Z));
+  return true;
+}
+
 void AWallSpike::Shatter(const FHitResult& Hit, bool bSnapBlast)
 {
   if (IsActorBeingDestroyed() || !GetActorEnableCollision()) return;
@@ -309,9 +378,9 @@ void AWallSpike::Shatter(const FHitResult& Hit, bool bSnapBlast)
       {
         const double T = (J + .5) / Count;
         const double Angle = J * 2.4;
-        const double Radius = Bounds.GetExtent().X * (1.-T) * .55;
+        const double Radius = Bounds.GetExtent().X * .63;
         const FVector Local(Radius*FMath::Cos(Angle),Radius*FMath::Sin(Angle),Bounds.Min.Z+T*Bounds.GetSize().Z);
-        const double Width = Pose.GetScale3D().X * (.44-.29*T);
+        const double Width = Pose.GetScale3D().Y * .34;
         const double Height = Pose.GetScale3D().Z * Bounds.GetSize().Z / (100.*Count);
         AAlchemyWall::ThrowFragment(*Debris,Hit,Pose.GetRotation(),Pose.TransformPosition(Local),
                                     FVector(Width,Width,Height),false);

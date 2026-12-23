@@ -6,7 +6,6 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Materials/MaterialInterface.h"
-#include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
 
 namespace
@@ -21,7 +20,6 @@ AWaterLeak::AWaterLeak()
   static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane.Plane"));
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> Pool(TEXT("/Game/FMATunnel/M_FT_Puddle.M_FT_Puddle"));
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> Fall(TEXT("/Game/FMATunnel/M_FT_Drip.M_FT_Drip"));
-  static ConstructorHelpers::FObjectFinder<USoundBase> Sound(TEXT("/Game/FMATunnel/S_TunnelDripLoop.S_TunnelDripLoop"));
   const auto Piece = [&](const TCHAR* Name, UMaterialInterface* Material)
   {
     auto* Mesh = CreateDefaultSubobject<UStaticMeshComponent>(Name);
@@ -36,7 +34,8 @@ AWaterLeak::AWaterLeak()
   Streams = {Piece(TEXT("StreamA"), Fall.Object), Piece(TEXT("StreamB"), Fall.Object)};
   Drips = CreateDefaultSubobject<UAudioComponent>(TEXT("Drips"));
   Drips->SetupAttachment(GetRootComponent());
-  Drips->SetSound(Sound.Object);
+  // Keep the component and the asset for later tuning, but silence the drip loop.
+  Drips->SetAutoActivate(false);
   Layout();
 }
 

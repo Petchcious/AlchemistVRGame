@@ -2,6 +2,68 @@
 
 #include "CoreMinimal.h"
 
+// A stroke moves the player opposite the tracked wrist displacement. Positions
+// are relative to the pawn, in world axes, so walking and head yaw cannot feed back.
+struct FGrabPull
+{
+  static constexpr float MaxSpeed = 520.f;
+  bool IsGripping() const { return bGrip; }
+
+  FVector Update(float Dt, bool bTracked, float Curl, FVector Wrist, FVector Reach)
+  {
+    if (!bTracked || !FMath::IsFinite(Curl) || Wrist.ContainsNaN() || Reach.ContainsNaN() ||
+        Dt <= 0.f || Dt > .1f || Reach.Z < -68.)
+    {
+      *this = {};
+      return FVector::ZeroVector;
+    }
+    if (Curl >= .86f)
+    {
+      bGrip = false;
+      OpenTime += Dt;
+      Armed = OpenTime >= .04f ? .65f : 0.f;
+      return FVector::ZeroVector;
+    }
+    OpenTime = 0.f;
+    Wrist.Z = 0.;
+    if (!bGrip)
+    {
+      Armed -= Dt;
+      if (Armed > 0.f && Curl <= .69f && Reach.X > 12.)
+      {
+        bGrip = true;
+        Anchor = Previous = Wrist;
+      }
+      return FVector::ZeroVector;
+    }
+    if (FVector::Distance(Previous,Wrist) > 4. + Dt*390.)
+    {
+      *this = {};
+      return FVector::ZeroVector;
+    }
+    Previous = Wrist;
+    const FVector Pull = Anchor-Wrist;
+    const double Distance = Pull.Size();
+    // Keep a constant margin so crossing it never emits a one-frame impulse.
+    constexpr double Margin = 3.;
+    if (Distance <= Margin) return FVector::ZeroVector;
+    const FVector Stroke = Pull*(1.-Margin/Distance);
+    Anchor -= Stroke;
+    return (Stroke*7.).GetClampedToMaxSize(MaxSpeed*FMath::Min(Dt,.05f));
+  }
+
+  static FVector Combine(FVector Left, FVector Right)
+  {
+    return Left.SizeSquared() >= Right.SizeSquared() ? Left : Right;
+  }
+
+ private:
+  FVector Anchor = FVector::ZeroVector;
+  FVector Previous = FVector::ZeroVector;
+  float OpenTime = 0.f, Armed = 0.f;
+  bool bGrip = false;
+};
+
 // One per hand. Open the hand, then either
 //  - reach out and close it: the place where it closes picks forward, left or right, or
 //  - fold the fingers with the thumb up to walk backward.
