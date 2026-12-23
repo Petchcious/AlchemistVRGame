@@ -16,6 +16,10 @@ enum class ECircleSummonMode : uint8
   // Clap, separate, push both palms forward: the summon launches from between the palms.
   PalmThrust,
   PalmVolley,
+  // Clap, separate, touch: shatters player-made stone, only marks the scenery.
+  SurfaceBreak,
+  // Clap, separate, touch a floor or wall: stone spikes run to an enemy.
+  SurfaceSpike,
 };
 
 USTRUCT(BlueprintType)
@@ -77,6 +81,10 @@ class OCULUSINTERACTIONSAMPLES_API UInventoryItemDefinition : public UPrimaryDat
 
   UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Item", meta=(ClampMin="1"))
   int32 MaxStack = 1;
+
+  // Lies where it is thrown until friendly fire sets it off.
+  UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Item")
+  bool bExplosive = false;
 
   // Circle only. Empty SummonClass means AAlchemyWall for SurfaceTouch.
   UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Circle", meta=(EditCondition="ItemType==EInventoryItemType::Circle"))

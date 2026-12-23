@@ -1,11 +1,19 @@
 #include "SnapFireball.h"
 #include "AlchemyWall.h"
+#include "WallSpike.h"
+#include "FireSentry.h"
+#include "FinisherWave.h"
+#include "InventoryItemActor.h"
+#include "TunnelMood.h"
+#include "Camera/PlayerCameraManager.h"
 #include "IsdkSamplePawnClass.h"
 
+#include "Components/AudioComponent.h"
 #include "Components/MaterialBillboardComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Sound/SoundBase.h"
@@ -36,6 +44,22 @@ void AddFireSprite(AActor& Owner, UMaterialInterface* Fire, FVector Offset,
   Sprite->RegisterComponent();
 }
 
+// Small pitch changes keep repeated snaps from sounding identical.
+float VaryPitch()
+{
+  return FMath::FRandRange(.92f, 1.08f);
+}
+
+// Plays a loop that dies down over Seconds.
+void PlayFading(USoundBase* Sound, USceneComponent* Parent, float Volume, float Seconds)
+{
+  if (auto* Audio = UGameplayStatics::SpawnSoundAttached(Sound, Parent, NAME_None, FVector::ZeroVector,
+      EAttachLocation::KeepRelativeOffset, true, Volume, VaryPitch()))
+  {
+    Audio->FadeOut(Seconds, 0.f);
+  }
+}
+
 AActor* SpawnFlash(UWorld& World, FVector Position, float Lifetime)
 {
   FActorSpawnParameters Params;
@@ -53,26 +77,132 @@ AActor* SpawnFlash(UWorld& World, FVector Position, float Lifetime)
 }
 }
 
+ABlastCloud::ABlastCloud()
+{
+  PrimaryActorTick.bCanEverTick = true;
+  PrimaryActorTick.TickInterval = 1.f / 30.f;
+  Cloud = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("BlastFrames"));
+  SetRootComponent(Cloud);
+  static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane.Plane"));
+  static ConstructorHelpers::FObjectFinder<UMaterialInterface> Frames(TEXT("/Game/Gloves/M_BlastFrames.M_BlastFrames"));
+  static ConstructorHelpers::FObjectFinder<UMaterialInterface> Burn(TEXT("/Game/Gloves/M_BlastScorch.M_BlastScorch"));
+  Scorch = Burn.Object;
+  static ConstructorHelpers::FObjectFinder<USoundBase> Embers(TEXT("/Game/Gloves/FireSFX/S_FireAmbientBurnLoop.S_FireAmbientBurnLoop"));
+  Smoulder = Embers.Object;
+  Cloud->SetStaticMesh(Plane.Object);
+  Cloud->SetMaterial(0, Frames.Object);
+  Cloud->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+  Cloud->SetCastShadow(false);
+  Cloud->SetTranslucentSortPriority(3);
+}
+
+void ABlastCloud::FaceView()
+{
+  auto* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
+  if (!Camera) return;
+  const FVector ToEye = Camera->GetCameraLocation() - GetActorLocation();
+  if (ToEye.SizeSquared() > 1.)
+  {
+    SetActorRotation(FRotationMatrix::MakeFromZX(ToEye, FVector::UpVector).ToQuat());
+  }
+}
+
+void ABlastCloud::Tick(float DeltaSeconds)
+{
+  Super::Tick(DeltaSeconds);
+  FaceView();
+}
+
+void ABlastCloud::Init(float Diameter, bool bIce)
+{
+  const FVector Origin = GetActorLocation();
+  SetLifeSpan(3.8f);
+  const float Seed = FMath::FRand();
+  auto Animate = [&](UStaticMeshComponent* Mesh)
+  {
+    if (auto* Mat = Mesh->CreateDynamicMaterialInstance(0))
+    {
+      Mat->SetScalarParameterValue(TEXT("Born"), GetWorld()->GetTimeSeconds());
+      Mat->SetScalarParameterValue(TEXT("Seed"), Seed);
+      Mat->SetScalarParameterValue(TEXT("Ice"), bIce ? 1.f : 0.f);
+    }
+  };
+  Animate(Cloud);
+  if (const auto* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0))
+  {
+    const float Distance = FVector::Distance(Camera->GetCameraLocation(), Origin);
+    Cloud->SetWorldScale3D(FVector(FMath::Min(Diameter, Distance*1.55f)/100.f));
+  }
+  else
+  {
+    Cloud->SetWorldScale3D(FVector(Diameter/100.f));
+  }
+  SetActorLocation(Origin + FVector::UpVector * (Cloud->GetComponentScale().X * 12.));
+  FaceView();
+
+  // Only mark stable ground. A shattered wall or a ragdoll must not carry the stain.
+  FHitResult Floor;
+  if (!Scorch || !GetWorld()->LineTraceSingleByObjectType(Floor, Origin + FVector::UpVector * 18.,
+      Origin - FVector::UpVector * 360., FCollisionObjectQueryParams(ECC_WorldStatic)) ||
+      Floor.ImpactNormal.Z < .72 || Cast<AAlchemyWall>(Floor.GetActor())) return;
+  if (AActor* Mark = SpawnFlash(*GetWorld(), Floor.ImpactPoint + Floor.ImpactNormal * .6, 10.f))
+  {
+    auto* Patch = NewObject<UStaticMeshComponent>(Mark);
+    Patch->SetupAttachment(Mark->GetRootComponent());
+    Patch->SetStaticMesh(Cloud->GetStaticMesh());
+    Patch->SetMaterial(0, Scorch);
+    Patch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Patch->SetCastShadow(false);
+    Patch->SetRelativeRotation(FRotationMatrix::MakeFromZ(Floor.ImpactNormal).ToQuat());
+    Patch->SetRelativeScale3D(FVector(Diameter * .006));
+    Animate(Patch);
+    Patch->RegisterComponent();
+    PlayFading(Smoulder, Patch, .45f, 6.f);
+  }
+}
+
+void ASnapFireball::SpawnCloud(FVector Center, float Diameter)
+{
+  if (auto* Cloud = GetWorld()->SpawnActor<ABlastCloud>(Center, FRotator::ZeroRotator))
+  {
+    Cloud->Init(Diameter, ArcData.G > .5f);
+  }
+}
+
 ASnapFireball::ASnapFireball()
 {
   PrimaryActorTick.bCanEverTick = true;
   SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("FireOrigin")));
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> FlameAsset(
       TEXT("/Game/Gloves/M_SnapFire.M_SnapFire"));
-  static ConstructorHelpers::FObjectFinder<USoundBase> SoundAsset(
-      TEXT("/Game/Gloves/S_FlameImpact.S_FlameImpact"));
   Fire = FlameAsset.Object;
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> BlueAsset(TEXT("/Game/Gloves/M_SnapFireBlue.M_SnapFireBlue"));
-  static ConstructorHelpers::FObjectFinder<UMaterialInterface> ArcAsset(TEXT("/Game/Gloves/M_SnapArc.M_SnapArc"));
+  static ConstructorHelpers::FObjectFinder<UMaterialInterface> ArcAsset(TEXT("/Game/Gloves/M_FlashFilament.M_FlashFilament"));
   static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneAsset(TEXT("/Engine/BasicShapes/Plane.Plane"));
   BlueFire = BlueAsset.Object;
   Arc = ArcAsset.Object;
   Plane = PlaneAsset.Object;
-  ImpactSound = SoundAsset.Object;
-  static ConstructorHelpers::FObjectFinder<USoundBase> BoomAsset(TEXT("/Game/Gloves/S_PlatformBoom.S_PlatformBoom"));
+  static ConstructorHelpers::FObjectFinder<USoundBase> Blast(TEXT("/Game/Gloves/FireSFX/S_FireExplosionBlastClip.S_FireExplosionBlastClip"));
+  static ConstructorHelpers::FObjectFinder<USoundBase> Medium(TEXT("/Game/Gloves/FireSFX/S_FireExplosionMedium02.S_FireExplosionMedium02"));
+  static ConstructorHelpers::FObjectFinder<USoundBase> Heavy(TEXT("/Game/Gloves/FireSFX/S_FireExplosionHeavy01.S_FireExplosionHeavy01"));
+  static ConstructorHelpers::FObjectFinder<USoundBase> Massive(TEXT("/Game/Gloves/FireSFX/S_FireExplosionMassiveClip.S_FireExplosionMassiveClip"));
+  static ConstructorHelpers::FObjectFinder<USoundBase> Jet(TEXT("/Game/Gloves/FireSFX/S_FireJetRoarLoop.S_FireJetRoarLoop"));
+  static ConstructorHelpers::FObjectFinder<USoundBase> Whoosh(TEXT("/Game/Gloves/FireSFX/S_FireWhooshThrow01.S_FireWhooshThrow01"));
+  static ConstructorHelpers::FObjectFinder<USoundBase> Roar(TEXT("/Game/Gloves/FireSFX/S_FireRoarInfernoLoopClip.S_FireRoarInfernoLoopClip"));
+  static ConstructorHelpers::FObjectFinder<USoundBase> Flare(TEXT("/Game/Gloves/FireSFX/S_FireIgniteFlare01.S_FireIgniteFlare01"));
+  BlastSounds = {Blast.Object, Medium.Object};
+  EruptSound = Heavy.Object;
+  FinisherSound = Massive.Object;
+  PillarSound = Jet.Object;
+  WhooshSound = Whoosh.Object;
+  RoarSound = Roar.Object;
+  ChargeSound = Flare.Object;
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> PillarAsset(TEXT("/Game/Gloves/M_PlatformPillar.M_PlatformPillar"));
-  PlatformBoom = BoomAsset.Object;
   Pillar = PillarAsset.Object;
+  static ConstructorHelpers::FObjectFinder<UMaterialInterface> ImpactAsset(TEXT("/Game/Gloves/M_CrossImpact.M_CrossImpact"));
+  ImpactMaterial = ImpactAsset.Object;
+  static ConstructorHelpers::FObjectFinder<UMaterialInterface> NovaAsset(TEXT("/Game/Gloves/M_SnapNova.M_SnapNova"));
+  NovaMaterial = NovaAsset.Object;
 }
 
 void ASnapFireball::Charge(AActor& Source)
@@ -81,12 +211,18 @@ void ASnapFireball::Charge(AActor& Source)
   {
     AddFireSprite(*Flash, GetDefault<ASnapFireball>()->Fire, Source.GetActorForwardVector() * 32.,
                   56.f, 1.f, false);
+    UGameplayStatics::PlaySoundAtLocation(Flash, GetDefault<ASnapFireball>()->ChargeSound,
+        Source.GetActorLocation(), .9f, VaryPitch());
   }
 }
 
 void ASnapFireball::BeginPlay()
 {
   Super::BeginPlay();
+  if (bSulfur)
+  {
+    return;  // Only drives the chain; Tick spawns every effect.
+  }
   if (bSnapArc && Arc && Plane)
   {
     constexpr float BlueChance = 0.25f;
@@ -97,60 +233,157 @@ void ASnapFireball::BeginPlay()
     }
     ArcData = FLinearColor(0.f, bBlue ? 1.f : 0.f, FMath::FRand() * 2.f * PI);
     ArcInstance = UMaterialInstanceDynamic::Create(Arc, this);
-    // Cross the strips so the trail stays visible from either eye.
-    for (float Roll : {30.f, 120.f})
-    {
-      auto* Strip = NewObject<UStaticMeshComponent>(this);
-      Strip->SetupAttachment(GetRootComponent());
-      Strip->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-      Strip->SetGenerateOverlapEvents(false);
-      Strip->SetCastShadow(false);
-      Strip->SetStaticMesh(Plane);
-      Strip->SetMaterial(0, ArcInstance);
-      Strip->SetRelativeRotation(FRotator(0.f, 0.f, Roll));
-      Strip->SetVisibility(false);
-      Strip->RegisterComponent();
-      Ribbons.Add(Strip);
-    }
+    ArcInstance->SetScalarParameterValue(TEXT("Born"), GetWorld()->GetTimeSeconds());
+    ArcInstance->SetScalarParameterValue(TEXT("Ice"), ArcData.G);
+    ArcInstance->SetScalarParameterValue(TEXT("Seed"), ArcData.B);
+    TrailStart = GetActorLocation();
+    Ribbon = CreateTrail();
   }
   if (AActor* Flash = SpawnFlash(*GetWorld(), GetActorLocation(), 0.24f))
   {
     AddFireSprite(*Flash, Fire, FVector::ZeroVector, 13.0f * Power, 0.24f, true);
   }
   AddFireSprite(*this, Fire, FVector::ZeroVector, (ArcInstance ? 7.f : 32.f) * Power, GetFlightDuration(), false);
+
+  // Snap shots stay silent in flight: only the snap and the blast are heard.
+  if (!bSnapArc)
+  {
+    UGameplayStatics::SpawnSoundAttached(WhooshSound, GetRootComponent(), NAME_None, FVector::ZeroVector,
+        EAttachLocation::KeepRelativeOffset, false, bHostile ? .8f : .7f, VaryPitch(), bHostile ? 0.f : .15f);
+  }
+  if (bHostile)
+  {
+    // A steady roar lets the player hear where an enemy shot is coming from.
+    UGameplayStatics::SpawnSoundAttached(RoarSound, GetRootComponent(), NAME_None, FVector::ZeroVector,
+        EAttachLocation::KeepRelativeOffset, true, .55f, VaryPitch());
+  }
+}
+
+UStaticMeshComponent* ASnapFireball::CreateTrail()
+{
+  auto* Trail = NewObject<UStaticMeshComponent>(this);
+  Trail->SetupAttachment(GetRootComponent());
+  Trail->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+  Trail->SetCastShadow(false);
+  Trail->SetStaticMesh(Plane);
+  Trail->SetMaterial(0, ArcInstance);
+  Trail->SetVisibility(false);
+  Trail->RegisterComponent();
+  return Trail;
+}
+
+bool ASnapFireball::JoinSnap(FVector OtherHand)
+{
+  if (!bSnapArc || bPaired || bHostile || FinishDelay > 0.f || IsActorBeingDestroyed()) return false;
+  const FVector Here = GetActorLocation();
+  const FVector Forward = GetActorForwardVector();
+  FCollisionQueryParams Query(SCENE_QUERY_STAT(MergeSight), false, this);
+  if (GetOwner()) Query.AddIgnoredActor(GetOwner());
+  FHitResult Target;
+  AimPoint = Here + Forward * ((GetFlightDuration()-FlightTime)*GetFlightSpeed());
+  if (GetWorld()->LineTraceSingleByChannel(Target, Here, AimPoint, ECC_Visibility, Query))
+  {
+    AimPoint = Target.ImpactPoint;
+  }
+  // Never rewind the first shot. Aim both ribbons at a shared point ahead of it.
+  const double Range = FVector::Distance(Here, AimPoint);
+  const double Ahead = FMath::Min(145., Range * .46);
+  const FVector Lateral = FVector::VectorPlaneProject(OtherHand-Here, Forward);
+  JoinPoint = Here + Forward*Ahead + Lateral*.5*FMath::Clamp(Range/240.,0.,1.);
+  if (GetWorld()->LineTraceTestByChannel(OtherHand, JoinPoint, ECC_Visibility, Query))
+  {
+    return false;
+  }
+  SecondOrigin = OtherHand;
+  JoinStart = FlightTime;
+  JoinEnd = FlightTime + .072f;
+  ExtraFlightTime = FMath::Max(0.f, JoinEnd - JoinStart - float(Ahead)/GetFlightSpeed());
+  bPaired = true;
+  if (ArcInstance)
+  {
+    SecondTrail = CreateTrail();
+    if (AActor* Spark = SpawnFlash(*GetWorld(), OtherHand, .18f))
+      AddFireSprite(*Spark, Fire, FVector::ZeroVector, 13.f, .18f, true);
+  }
+  return true;
+}
+
+void ASnapFireball::DrawTrail(UStaticMeshComponent* Trail, FVector From, FVector To)
+{
+  const FVector Delta = To - From;
+  const float Length = Delta.Size();
+  if (Length < .01f) { Trail->SetVisibility(false); return; }
+  const FVector Mid = (From + To)*.5;
+  const auto* Camera = UGameplayStatics::GetPlayerCameraManager(this,0);
+  const FVector Eye = Camera ? Camera->GetCameraLocation()-Mid : FVector::UpVector;
+  const FQuat Rotation = FRotationMatrix::MakeFromXZ(Delta.GetSafeNormal(),Eye.GetSafeNormal()).ToQuat();
+  Trail->SetWorldTransform(FTransform(Rotation,Mid,FVector(Length*.01f,FMath::Min(.82f,Length*.006f),1)));
+  Trail->SetVisibility(true);
 }
 
 void ASnapFireball::UpdateArc()
 {
-  // The engine plane spans 100 cm. Keep its leading edge on the swept tip.
-  const float Length = FMath::Min(285.f, FlightTime * GetFlightSpeed());
-  ArcData.R = FlightTime;
-  ArcInstance->SetVectorParameterValue(TEXT("ArcData"), ArcData);
-  for (auto& Strip : Ribbons)
+  const FVector Tip = GetActorLocation();
+  const FVector ToStart = (TrailStart-Tip).GetClampedToMaxSize(245.);
+  DrawTrail(Ribbon,Tip+ToStart,Tip);
+  if (SecondTrail && JoinEnd > JoinStart)
   {
-    Strip->SetRelativeLocation(FVector(-Length * .5f, 0, 0));
-    Strip->SetRelativeScale3D(FVector(Length * .01f, FMath::Min(.85f, Length * .006f), 1));
-    Strip->SetVisibility(Length > 0.f);
+    const float Alpha = FMath::Clamp((FlightTime-JoinStart)/(JoinEnd-JoinStart),0.f,1.f);
+    DrawTrail(SecondTrail,SecondOrigin,FMath::Lerp(SecondOrigin,JoinPoint,Alpha));
   }
 }
-
 float ASnapFireball::GetFlightDuration() const
 {
+  if (bSnapArc && !bHostile) return FlightDuration * .5f + ExtraFlightTime;
   return bHostile ? 3.f : FlightDuration * (1.0f + 0.4f * (Power - 1.0f));
 }
 
 float ASnapFireball::GetFlightSpeed() const
 {
+  if (bSnapArc && !bHostile) return FlightSpeed * 2.f;
   return bHostile ? 425.f : FlightSpeed / FMath::Sqrt(Power);
 }
 
 void ASnapFireball::Tick(float DeltaSeconds)
 {
   Super::Tick(DeltaSeconds);
+  if (bSulfur)
+  {
+    SulfurAge += DeltaSeconds;
+    constexpr int32 LastStep = 7;
+    while (SulfurSteps < LastStep && SulfurAge >= SulfurDelay + SulfurSteps * .085f)
+    {
+      SulfurStep(SulfurSteps++);
+    }
+    if (SulfurSteps >= LastStep)
+    {
+      Destroy();
+    }
+    return;
+  }
+  if (FinishDelay > 0.f)
+  {
+    FinishDelay -= DeltaSeconds;
+    if (FinishDelay <= 0.f)
+    {
+      const FVector Front = GetActorLocation() - GetActorForwardVector() * 46.;
+      ImpactFrame(Front, 1050.f, true);
+      Erupt(GetActorLocation(), true);
+      if (auto* Victim = FinisherTarget.Get())
+      {
+        Victim->PulseFirelight(Front, ArcData.G > .5f, true);
+        Victim->LaunchRagdoll(GetActorForwardVector());
+      }
+      Destroy();
+    }
+    return;
+  }
   const float Duration = GetFlightDuration();
-  const float Step = FMath::Min(DeltaSeconds, Duration - FlightTime);
+  const bool bJoining = JoinEnd > 0.f;
+  const float Step = FMath::Min(DeltaSeconds, (bJoining ? JoinEnd : Duration) - FlightTime);
   const FVector Start = GetActorLocation();
-  const FVector End = Start + GetActorForwardVector() * GetFlightSpeed() * Step;
+  const FVector End = bJoining ? FMath::Lerp(Start, JoinPoint, FMath::Min(1.f, Step/(JoinEnd-FlightTime)))
+                              : Start + GetActorForwardVector() * GetFlightSpeed() * Step;
   FCollisionQueryParams Query(SCENE_QUERY_STAT(SnapFireball), false, this);
   Query.AddIgnoredActor(GetOwner());
   FHitResult Hit;
@@ -158,15 +391,56 @@ void ASnapFireball::Tick(float DeltaSeconds)
   if (GetWorld()->SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_Visibility,
                                        FCollisionShape::MakeSphere(6.0f * Power), Query))
   {
+    if (!bHostile && DetonateSulfur(*this, Hit.ImpactPoint, 45.f))
+    {
+      if (auto* Spike = Cast<AWallSpike>(Hit.GetActor()); bSnapArc && Spike) Spike->Shatter(Hit, true);
+      Destroy();
+      return;
+    }
     auto* Wall = Cast<AAlchemyWall>(Hit.GetActor());
+    auto* Spike = Cast<AWallSpike>(Hit.GetActor());
+    auto* Enemy = Cast<AFireSentry>(Hit.GetActor());
+    if (Enemy && !bHostile) Enemy->Ignite(Fire);
+    if (Enemy && bSnapArc && !bHostile)
+    {
+      const FVector Center = Enemy->GetActorLocation();
+      const bool bFinal = Enemy->RegisterSnap(bPaired);
+      Power = bFinal ? 1.f : .67f + .14f * Enemy->GetStacks();
+      ImpactFrame(Hit.ImpactPoint - GetActorForwardVector() * 12., bFinal ? 460.f : 235.f * Power);
+      if (bFinal)
+      {
+        // Hold only the projectile, never the VR camera or the simulation.
+        SetActorHiddenInGame(true);
+        SetActorLocation(Center);
+        FinisherTarget = Enemy;
+        FinishDelay = .095f;
+        return;
+      }
+    }
+    if (Enemy && !bHostile)
+    {
+      const FVector Front = Hit.ImpactPoint - GetActorForwardVector() * 24.;
+      Enemy->PulseFirelight(Front, ArcData.G > .5f, false);
+      ImpactFrame(Front, 420.f * Power, true);
+    }
     const bool bPlatformHit = !bHostile && Wall && Wall->IsPlatform();
+    if (bPaired && !bHostile)
+    {
+      ImpactFrame(Hit.ImpactPoint - GetActorForwardVector()*12.,460.f);
+      if (Wall) Wall->Shatter(Hit);
+      if (Spike) Spike->Shatter(Hit, true);
+      SetActorHiddenInGame(true);
+      SetActorLocation(Hit.ImpactPoint + Hit.ImpactNormal * 3.);
+      FinishDelay = .095f;
+      return;
+    }
     if (bPlatformHit)
     {
-      DetonatePlatform(Wall->GetActorLocation());
+      Erupt(Wall->GetActorLocation(), false);
     }
     else
     {
-      Explode(Hit);
+      PlayExplosion(*this, Hit, this);
     }
     if (bHostile)
     {
@@ -179,15 +453,34 @@ void ASnapFireball::Tick(float DeltaSeconds)
     {
       Wall->Shatter(Hit);
     }
+    if (!bHostile && bSnapArc && Spike)
+    {
+      ATunnelMood::Shake(*GetWorld(), Hit.ImpactPoint, .75f);
+      Spike->Shatter(Hit, true);
+    }
     Destroy();
     return;
   }
 
   SetActorLocation(End);
   FlightTime += Step;
+  if (bJoining && FlightTime >= JoinEnd - UE_SMALL_NUMBER)
+  {
+    SetActorRotation((AimPoint-End).Rotation());
+  }
+  if (!bJoining && SecondTrail && SecondTrail->IsVisible()) SecondTrail->SetVisibility(false);
   if (ArcInstance)
   {
     UpdateArc();
+  }
+  if (bJoining && FlightTime >= JoinEnd - UE_SMALL_NUMBER)
+  {
+    JoinEnd = 0.f;
+    TrailStart = End;
+    if (AActor* Spark = SpawnFlash(*GetWorld(), End, .115f))
+    {
+      AddFireSprite(*Spark, Fire, FVector::ZeroVector, 23.f, .115f, true);
+    }
   }
   if (FlightTime >= Duration)
   {
@@ -195,21 +488,155 @@ void ASnapFireball::Tick(float DeltaSeconds)
   }
 }
 
-void ASnapFireball::DetonatePlatform(FVector Center)
+void ASnapFireball::ImpactFrame(FVector Center, float Size, bool bNova)
 {
-  UGameplayStatics::PlaySoundAtLocation(this, PlatformBoom ? PlatformBoom.Get() : ImpactSound.Get(), Center);
-  AActor* Flash = SpawnFlash(*GetWorld(), Center, 1.15f);
+  UMaterialInterface* Effect = bNova ? NovaMaterial.Get() : ImpactMaterial.Get();
+  if (!Effect || !Plane)
+  {
+    return;
+  }
+  if (auto* Flash = SpawnFlash(*GetWorld(), Center, bNova ? .78f : .45f))
+  {
+    auto* Star = NewObject<UStaticMeshComponent>(Flash);
+    Star->SetupAttachment(Flash->GetRootComponent());
+    Star->SetStaticMesh(Plane);
+    Star->SetCastShadow(false);
+    Star->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Star->SetTranslucentSortPriority(bNova ? 4 : 5);
+    const auto* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
+    const FVector ToEye = Camera ? Camera->GetCameraLocation() - Center : -GetActorForwardVector() * 600.;
+    const float Limit = ToEye.Size() * (bNova ? 1.45f : .85f);
+    Star->SetRelativeScale3D(FVector(FMath::Min(Size, Limit) / 100.f));
+    Star->SetWorldRotation(FRotationMatrix::MakeFromZ(ToEye.GetSafeNormal(UE_SMALL_NUMBER, -GetActorForwardVector())).ToQuat());
+    auto* Ink = UMaterialInstanceDynamic::Create(Effect, Star);
+    Ink->SetScalarParameterValue(TEXT("Born"), GetWorld()->GetTimeSeconds());
+    Ink->SetScalarParameterValue(TEXT("Ice"), ArcData.G);
+    Star->SetMaterial(0, Ink);
+    Star->RegisterComponent();
+  }
+}
+
+void ASnapFireball::SpawnWave(FVector Center)
+{
+  FHitResult Floor;
+  if (GetWorld()->LineTraceSingleByObjectType(Floor, Center, Center - FVector::UpVector * 360.,
+      FCollisionObjectQueryParams(ECC_WorldStatic)) && Floor.ImpactNormal.Z >= .72 &&
+      !Cast<AAlchemyWall>(Floor.GetActor()))
+  {
+    const FRotator Tilt = FRotationMatrix::MakeFromZ(Floor.ImpactNormal).Rotator();
+    if (auto* Wave = GetWorld()->SpawnActor<AFinisherWave>(Floor.ImpactPoint + Floor.ImpactNormal * 1.5, Tilt))
+    {
+      Wave->Start(ArcData.G > .5f);
+    }
+  }
+}
+
+bool ASnapFireball::DetonateSulfur(AActor& Source, const FVector& Point, float Radius, float Delay)
+{
+  UWorld* World = Source.GetWorld();
+  TArray<AInventoryItemActor*> Lumps;
+  for (TActorIterator<AInventoryItemActor> It(World); It; ++It)
+  {
+    if (It->IsLooseExplosive() && FVector::Distance(It->GetActorLocation(), Point) <= Radius)
+    {
+      Lumps.Add(*It);
+    }
+  }
+  Lumps.Sort([&Point](const AInventoryItemActor& A, const AInventoryItemActor& B)
+  {
+    return FVector::DistSquared(A.GetActorLocation(), Point) < FVector::DistSquared(B.GetActorLocation(), Point);
+  });
+  for (int32 Index = 0; Index < Lumps.Num(); ++Index)
+  {
+    const FTransform Where(Lumps[Index]->GetActorLocation());
+    Lumps[Index]->Destroy();  // Spent at once, so no other blast can use it again.
+    if (auto* Blast = World->SpawnActorDeferred<ASnapFireball>(StaticClass(), Where, nullptr, nullptr,
+        ESpawnActorCollisionHandlingMethod::AlwaysSpawn))
+    {
+      Blast->bSulfur = true;
+      // One giant blast per chain. Further lumps add smaller eruptions.
+      Blast->bGiant = Index == 0 && Delay <= 0.f;
+      Blast->SulfurDelay = Delay + Index * .16f;
+      Blast->FinishSpawning(Where);
+    }
+  }
+  return !Lumps.IsEmpty();
+}
+
+void ASnapFireball::SetFlame(bool bBlue)
+{
+  ArcData.G = bBlue ? 1.f : 0.f;
+  Fire = bBlue ? BlueFire : GetDefault<ASnapFireball>()->Fire;
+}
+
+void ASnapFireball::SulfurStep(int32 Step)
+{
+  const FVector Center = GetActorLocation() + FVector::UpVector * 45.;
+  // Blue heart first, then gold and blue bursts around it.
+  SetFlame(Step % 2 == 0);
+  if (Step == 0)
+  {
+    ImpactFrame(Center, bGiant ? 1050.f : 560.f, true);
+    Erupt(Center, bGiant);
+    if (!bGiant)
+    {
+      SpawnWave(Center);
+    }
+    return;
+  }
+  if (Step == 1)
+  {
+    ImpactFrame(Center, bGiant ? 720.f : 420.f, true);
+    if (bGiant)
+    {
+      SpawnCloud(Center + FVector::UpVector * 60., 680.f);
+    }
+  }
+  const FVector Out = FRotator(0, Step * 137.5f, 0).Vector() * (bGiant ? 130. + 24. * Step : 110.);
+  FVector Spot = Center + Out;
+  FHitResult Block;
+  if (GetWorld()->LineTraceSingleByObjectType(Block, Center, Spot, FCollisionObjectQueryParams(ECC_WorldStatic)))
+  {
+    Spot = Block.ImpactPoint + Block.ImpactNormal * 15.;
+  }
+  if (AActor* Flash = SpawnFlash(*GetWorld(), Spot, .62f))
+  {
+    AddFireSprite(*Flash, Fire, FVector::ZeroVector, bGiant ? 230.f : 150.f, .6f, true);
+    AddFireSprite(*Flash, Fire, FVector::UpVector * 30., bGiant ? 95.f : 60.f, .6f, false);
+  }
+  if (bGiant && Step % 2 == 0)
+  {
+    UGameplayStatics::PlaySoundAtLocation(this, BlastSounds[Step / 2 % BlastSounds.Num()], Spot, .5f, VaryPitch());
+  }
+}
+
+void ASnapFireball::Erupt(FVector Center, bool bFinisher)
+{
+  SpawnCloud(Center, bFinisher ? 970.f : 630.f);
+  if (bFinisher)
+  {
+    SpawnWave(Center);
+  }
+  ATunnelMood::Shake(*GetWorld(), Center, bFinisher ? 1.f : .75f);
+  DetonateSulfur(*this, Center, 480.f, .16f);
+  // The finisher keeps the clip's own explosion at its original pitch.
+  UGameplayStatics::PlaySoundAtLocation(this, bFinisher ? FinisherSound : EruptSound, Center,
+      bFinisher ? 1.f : .9f, bFinisher ? 1.f : VaryPitch());
+  AActor* Flash = SpawnFlash(*GetWorld(), Center, bFinisher ? 1.65f : 1.15f);
   if (!Flash)
   {
     return;
   }
-  AddFireSprite(*Flash, Fire, FVector(0,0,65), 335.f, .68f, true);
-  AddFireSprite(*Flash, Fire, FVector(0,0,120), 210.f, .92f, false);
-  for (int32 Index = 0; Index < 5; ++Index)
+  if (bFinisher)
   {
-    const FVector Offset = FRotator(0, Index * 72., 0).Vector() * 105. + FVector(0,0,42);
-    AddFireSprite(*Flash, Fire, Offset, 96.f, .72f + Index * .09f, false);
+    AddFireSprite(*Flash, Fire, FVector(0,0,270), 305.f, 1.55f, false);
   }
+  else
+  {
+    PlayFading(PillarSound, Flash->GetRootComponent(), .6f, 1.1f);
+  }
+  AddFireSprite(*Flash, Fire, FVector(0,0,65), bFinisher ? 520.f : 335.f, .68f, true);
+  AddFireSprite(*Flash, Fire, FVector(0,0,120), 210.f, .92f, false);
   if (Plane && Pillar)
   {
     auto* Glow = UMaterialInstanceDynamic::Create(Pillar, Flash);
@@ -223,25 +650,28 @@ void ASnapFireball::DetonatePlatform(FVector Center)
       Sheet->SetCastShadow(false);
       Sheet->SetStaticMesh(Plane);
       Sheet->SetMaterial(0, Glow);
-      Sheet->SetRelativeTransform(FTransform(FRotator(90,Yaw,0), FVector(0,0,410), FVector(8.2,4.6,1)));
+      const double Height = bFinisher ? 1250. : 820.;
+      Sheet->SetRelativeTransform(FTransform(FRotator(90,Yaw,0), FVector(0,0,Height*.5),
+          FVector(Height/100., bFinisher ? 7.2 : 4.6, 1)));
       Sheet->RegisterComponent();
     }
   }
 }
 
-void ASnapFireball::Explode(const FHitResult& Hit)
+void ASnapFireball::PlayExplosion(AActor& Source, const FHitResult& Hit, const ASnapFireball* Shot)
 {
-  const FVector Center = Hit.ImpactPoint + Hit.ImpactNormal * 8.0f * Power;
-  if (AActor* Flash = SpawnFlash(*GetWorld(), Center, 0.72f))
+  const auto& FX = Shot ? *Shot : *GetDefault<ASnapFireball>();
+  if (!Shot)
   {
-    AddFireSprite(*Flash, Fire, FVector::ZeroVector, 160.0f * Power, 0.39f, true);
-    AddFireSprite(*Flash, Fire, FVector::ZeroVector, 108.0f * Power, 0.48f, false);
-    const FVector Side = FVector::CrossProduct(FVector::UpVector, GetActorForwardVector()).GetSafeNormal();
-    AddFireSprite(*Flash, Fire, (FVector::UpVector * 35.0f + Side * 24.0f) * Power, 64.0f * Power, 0.59f, false);
-    AddFireSprite(*Flash, Fire, (FVector::UpVector * 51.0f - Side * 18.0f) * Power, 56.0f * Power, 0.72f, false);
+    ATunnelMood::Shake(*Source.GetWorld(), Hit.ImpactPoint, .75f);  // Chained spikes.
   }
-  if (ImpactSound)
+  const FVector Center = Hit.ImpactPoint + Hit.ImpactNormal * 8.0f * FX.Power;
+  if (auto* Cloud = Source.GetWorld()->SpawnActor<ABlastCloud>(Center, FRotator::ZeroRotator))
+    Cloud->Init(320.f * FX.Power, FX.ArcData.G > .5f);
+  if (AActor* Flash = SpawnFlash(*Source.GetWorld(), Center, 0.4f))
   {
-    UGameplayStatics::PlaySoundAtLocation(this, ImpactSound, Hit.ImpactPoint);
+    AddFireSprite(*Flash, FX.Fire, FVector::ZeroVector, 160.0f * FX.Power, 0.39f, true);
   }
+  UGameplayStatics::PlaySoundAtLocation(&Source, FX.BlastSounds[FMath::RandHelper(FX.BlastSounds.Num())],
+      Hit.ImpactPoint, .75f, VaryPitch());
 }

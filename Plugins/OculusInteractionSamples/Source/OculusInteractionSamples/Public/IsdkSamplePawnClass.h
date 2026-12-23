@@ -23,6 +23,8 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Pawn.h"
 #include "Tools/IsdkConsoleParser.h"
+#include "FistWalk.h"
+#include "ThrowTracker.h"
 
 #include "IsdkSamplePawnClass.generated.h"
 
@@ -33,6 +35,7 @@ struct FFingerSnapGesture;
 class AInventoryItemActor;
 class AWristPouch;
 class UInventoryComponent;
+class UGloveFX;
 
 UCLASS()
 class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public IIsdkConsoleReceiver
@@ -56,7 +59,12 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
                           const TArray<FVector>& MiddleTips);
 
   UFUNCTION(BlueprintCallable, Category="Alchemy")
-  void UpdateLeftGrip(FVector WristWorld, float CurlDistance, float DeltaSeconds);
+  void UpdateFistWalk(bool bRightHand, bool bTracked, FVector WristWorld, float CurlDistance,
+                      float ThumbUp, float DeltaSeconds);
+
+  // Plays the snap and fires, unless the glove is wet. Returns whether fire came out.
+  UFUNCTION(BlueprintCallable, Category="Alchemy")
+  bool TrySnap(FVector SnapLocation, bool bLeft);
 
   // Called to bind functionality to input
   virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
@@ -74,6 +82,9 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Inventory")
   TObjectPtr<UInventoryComponent> Inventory;
 
+  UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Alchemy")
+  TObjectPtr<UGloveFX> Gloves;
+
  private:
   struct FTrackedSnapHand
   {
@@ -82,6 +93,10 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   };
 
   TArray<FTrackedSnapHand> TrackedSnapHands;
+  void LaunchSnap(const FTransform& Shot, bool bLeft);
+  TWeakObjectPtr<class ASnapFireball> RecentSnap;
+  double PendingUntil = 0.;
+  bool bPendingLeft = false;
 
   UPROPERTY(Transient)
   TArray<TObjectPtr<USoundBase>> FingerSnapSounds;
@@ -104,15 +119,9 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   float RespawnDelay = 0.f;
   float TrainingDelay = 1.f;
   UPROPERTY(Transient)
-  TObjectPtr<class AFireSentry> Sentry;
+  TArray<TObjectPtr<class AFireSentry>> Sentries;
   UPROPERTY(Transient)
   TObjectPtr<class UTextRenderComponent> HealthLabel;
-
-  UPROPERTY(Transient)
-  TObjectPtr<UStaticMeshComponent> GripCircle;
-
-  UPROPERTY(Transient)
-  TObjectPtr<class UMaterialInstanceDynamic> GripMaterial;
 
   // Debug only: PageUp/PageDown raise or lower the player, Home resets.
   void UpdateDebugHeight();
@@ -138,6 +147,7 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
     int32 SourceSlot = INDEX_NONE;
     bool bFromQuickSlot = false;
     FTransform HeldOffset;
+    FThrowTracker Throw;
   };
 
   void UpdateInventory(float DeltaSeconds);
@@ -147,6 +157,13 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   bool IsInventoryBusy() const;
   bool IsHolding(int32 HandIndex) const;
   void LoadStarterInventory();
+  void RefillSulfur(float DeltaSeconds);
+  bool FindSulfurAim(const FVector& Eye, const FVector& Look, const FVector& From, FVector& Target) const;
+
+  UPROPERTY(Transient)
+  TObjectPtr<class UInventoryItemDefinition> Sulfur;
+
+  float SulfurWait = 0.f;
 
   // Circles worn on the back of the left hand.
   FVector GetHandBack(float Lift) const;
@@ -190,8 +207,7 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   UPROPERTY(Transient)
   TObjectPtr<USoundBase> PouchStoreSound;
 
-  FVector GripOrigin = FVector::ZeroVector;
-  float GripYaw = 0;  // Facing when the grip started; walk directions snap to it.
-  float GripTime = 0;
+  void Walk(const FVector& Direction, float Speed, float DeltaSeconds);
+  FFistWalk FistWalks[2];  // 0 left, 1 right. Only one walks at a time.
   bool bWalking = false;
 };

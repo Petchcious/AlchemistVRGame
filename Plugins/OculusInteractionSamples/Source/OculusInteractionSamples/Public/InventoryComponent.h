@@ -54,6 +54,7 @@ class OCULUSINTERACTIONSAMPLES_API UInventoryComponent : public UActorComponent
   int32 CountOf(const UInventoryItemDefinition* Item) const;
 
   // Wears Circle; returns the circle it replaced (the caller puts it somewhere), or null.
+  UFUNCTION(BlueprintCallable, Category="Inventory")
   UInventoryItemDefinition* EquipCircle(UInventoryItemDefinition* Circle);
   UInventoryItemDefinition* UnequipCircle();
   UInventoryItemDefinition* GetActiveCircle() const { return ActiveCircle; }

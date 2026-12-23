@@ -11,7 +11,7 @@ namespace
 {
 constexpr float ArcRadius = 13.0f;
 constexpr float ArcLift = 4.0f;
-constexpr float ArcSpan = 150.0f;  // Degrees covered by the pouch slots.
+constexpr float ArcSpan = 120.0f;  // Degrees covered by the pouch slots.
 }
 
 AWristPouch::AWristPouch()
@@ -189,7 +189,12 @@ void AWristPouch::HighlightNearest(const FVector& Pinch, const FVector& Eye, flo
       FString Text = Item->DisplayName.ToString();
       if (Item->ItemType == EInventoryItemType::Circle)
       {
-        Text += Item->SummonMode == ECircleSummonMode::SurfaceTouch ? TEXT("  /  Clap + Touch") : TEXT("  /  Clap + Push");
+        Text += Item->SummonMode == ECircleSummonMode::PalmThrust || Item->SummonMode == ECircleSummonMode::PalmVolley
+            ? TEXT("  /  Clap + Push") : TEXT("  /  Clap + Touch");
+      }
+      else if (Item->bExplosive)
+      {
+        Text += TEXT("  /  Throw + Snap");
       }
       Hint->SetText(FText::FromString(Text));
     }

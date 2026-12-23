@@ -300,3 +300,147 @@ $project = (Resolve-Path MetaIsdkSample.uproject).Path
 - FFingerSnapGesture::Missing retains pose through 150 ms lost samples. Require visible release, normalized gap .30/.35, travel .15, duration .19. Right snap allowed with open pouch except selection, holding, unequip, post-item cooldown. Empty right pinch no longer blocks.
 - DA_Platform gets MarkPlatform in SpawnCircleSummon. Player snap or palm fire triggers DetonatePlatform, 8.2 m crossed additive column, 40 rocks and 3 s synthesized boom. Hostile fire does not destroy. Ordinary wall rules unchanged.
 - Win64 module build and Alchemy.Snap.WallImpact passed (110 ms dropout, stale rejection, no repeat, open fingers, hostile vs player platform, rock/sheet counts). Pending real headset inventory, snap sensitivity, visual comfort and sound balance.
+
+### 2026-12-23 | Sentry snap combo | Claude
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/{FireSentry.h,FireSentry.cpp,SnapFireball.h,SnapFireball.cpp,IsdkSamplePawnClass.cpp,SnapWallTest.cpp}, Content/Gloves/M_SnapImpact.uasset.
+- RegisterSnap counts four direct snap hits per sentry, shows READY, fifth defeats it. Misses and palm shots preserve stacks. Camera sight converges fingertip aim on visible sentry only. ImpactFrame uses localized ink and star ring. FinishDelay 95 ms then Erupt(true) with 12.5 m column and pitched boom. Existing training respawn handles new enemy.
+- MetaIsdkSampleEditor Development module built, Alchemy.Snap.WallImpact passed including hit counts, miss, delay, defeat and column meshes. Pending real VR brightness, text visibility, sound, pointing and respawn.
+
+### Manny sentry | Claude review
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/{FireSentry.h,FireSentry.cpp,VRMannequin.h,VRMannequin.cpp,IsdkSamplePawnClass.cpp,SnapFireball.h,SnapFireball.cpp,SnapWallTest.cpp}
+- UpdateTraining grounds Manny at chest pivot +135 cm. UpdateSentry drives procedural stance and burn recoil. Ignite attaches 4 flames to torso/arms for 1.65 s on player fire. Snap hits 1-4 charge, 5 disables capsule and fire AI. After 95 ms LaunchRagdoll transfers bone transforms to PA_Mannequin, launches along horizontal shot plus upward. Cleanup after 4 s then training respawn.
+- Win64 Editor module build and Alchemy.Snap.WallImpact passed, including arm motion, flame expiry, charge, delayed physics and pelvis velocity. Pending headset visuals, landing contacts, replay and respawn. Live target uses one capsule.
+
+### Manny fire VFX | Claude
+- Content/Gloves/M_SnapNova.uasset and Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/{SnapFireball.h,SnapFireball.cpp,FireSentry.h,FireSentry.cpp,SnapWallTest.cpp}.
+- ImpactFrame(...,true) spawns a camera-oriented hot core with curling rim and streaks per player hit on Manny. Color follows orange/ice. Stack scale, final nova at eruption after impact hold. PulseFirelight fades one shadowless light per enemy, including ragdoll. No additional damage or camera motion.
+- Win64 Editor module and Alchemy.Snap.WallImpact passed including 6 nova instances and light fade. VR brightness, visual match and performance pending headset review.
+
+### Stylized detonation aftermath | Claude review
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/{SnapFireball.h,SnapFireball.cpp,SnapWallTest.cpp}, Content/Gloves/{T_BlastFrames,M_BlastFrames,M_BlastScorch}.uasset. Source Tools/FireFX/{bake.py,T_BlastFrames.png,import_fx.py}.
+- SpawnCloud from Explode and Erupt. ABlastCloud turns one collisionless sheet toward viewer, plays 32 explosion + 32 smoke frames with rising embers and blue palette support. 3.8 s lifetime. Static floor within 360 cm receives nonblocking char plane fading at 6-10 s. Ground patch can overhang edges. Existing hit star, nova, pillar and burns retained.
+- Win64 module build and Alchemy.Snap.WallImpact passed (incl. scorch ground, no collision). Saved/BlastPreview.gif offline shader approximation. Pending stereo, overdraw, seams near ledges and repeated impact readability.
+
+### Finisher ground wave | Claude
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/{FinisherWave.h,FinisherWave.cpp,SnapFireball.cpp,SnapWallTest.cpp}, Content/Gloves/{M_FinisherWave,M_FinisherDust}.uasset, Tools/FireFX/import_wave.py.
+- ASnapFireball::Erupt(true) traces static ground within 360 cm. AFinisherWave::Start/Tick project a 5.1 m radial wave and secondary rim over 0.85 s, 12 dust plumes and 24 physics-only chips. No damage or push. Cleanup at 2.8 s. Planar effect follows initial floor normal only, can extend beyond ledges.
+- Win64 editor module and Alchemy.Snap.WallImpact passed. Verified ring count/timing, height, debris vectors, collision flags and dust expansion. Check VR performance, visual balance and edges.
+
+### 2026-12-23 | Tunnel mockup map | Claude
+- New map Content/Level/TunnelMockup.umap and Content/Tunnel/ (SM_TunnelShell, SM_TunnelDeck, SM_TunnelRailings, SM_TunnelEndGlow, concrete/wood materials and textures, three glow materials). MyTestLevel, C++ and Config untouched.
+- 62 m arch, about 6.2 m wide and 4.8 m high from ground, 2.7 m plank deck at Z=0 with railings, warm lamps left, teal right, blue-white far end. All actors tagged TunnelMockup in Outliner folder Tunnel. PlayerStart (100, 0, -28), Z matches MyTestLevel. Global default game mode.
+- Checked in offscreen desktop editor: 9 line traces (deck, walls, roof, both ends, railing) hit, three preview renders in Saved/TunnelMockup/. Not run in PIE or on headset.
+- Pending: Quest performance and look (9 movable point lights, 4 with shadows), middle section brightness in VR. Not in MapsToCook or DirectoriesToAlwaysCook.
+
+### Three sentries, paired snap, radial knockback | Claude
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/{Public/IsdkSamplePawnClass.h,Private/IsdkSamplePawnClass.cpp,Private/FireSentry.h,Private/FireSentry.cpp,Private/FinisherWave.cpp,Private/SnapFireball.h,Private/SnapFireball.cpp,Private/SnapWallTest.cpp}, Content/Gloves/M_GoldFilament.uasset, Tools/FireFX/import_arc.py.
+- UpdateTraining caps at three Manny actors (0, +/-21 degrees preferred, staggered 2s initial offsets, 6s per enemy). PendingSnap waits 150ms after immediate audio. Opposite-hand pair launches one right-hand shot and triggers finisher on hit, no stacks required. Left fist walking still blocks left snap. Normal 5 hits unchanged. Single camera-facing gold/blue ribbon.
+- AFinisherWave::Tick uses expanding front to 511 cm with 85 cm ground tolerance. KnockAway ignores defeated and does not chain explosions. No cover occlusion for shockwave.
+- Win64 Editor module and Alchemy.Snap.WallImpact passed including near/edge/far physics and paired projectile. Pending headset two-hand recognition, latency, spawn positions and visuals.
+
+### 2026-12-23 | FMA underground tunnel map | Claude
+- New map Content/Level/FMATunnel.umap and Content/FMATunnel/ (SM_FT_Wall, Floor, Trim, Metal, LanternGlow, Rubble; M_FT_*; T_FT_* 1024). Based on the background in the user's Mustang vs Envy clip. MyTestLevel, TunnelMockup, C++ and Config untouched.
+- Nine 8 m modules along X from -800 to 6400, 8 m wide, 6.4 m high, floor at Z=0. Each has two doorway alcoves (local X 600) and two lanterns (local X 200). Rubble at (2620, 275). Actors tagged FMATunnel, Outliner folders per module. PlayerStart (400, 0, -28).
+- Checked in offscreen desktop editor: traces for floor, walls, alcoves, roof, module seam, ends and rubble hit; +/-21 degree enemy lines clear at 6 m. Four previews in Saved/FMATunnel/. Not run in PIE or on headset.
+- Pending: AIsdkSamplePawnClass::UpdateTraining returns unless the level is named MyTestLevel, so no sentries spawn here. 18 movable shadowless point lights not profiled on Quest. Map and folder not in cook lists.
+
+### Immediate snap and convergence | Claude
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/{Public/IsdkSamplePawnClass.h,Private/IsdkSamplePawnClass.cpp,Private/SnapFireball.h,Private/SnapFireball.cpp,Private/FinisherWave.cpp,Private/FireSentry.cpp,Private/SnapWallTest.cpp}, Tools/FireFX/import_{arc,shadow}.py, Content/Gloves/{M_FlashFilament,M_CrossImpact,M_ShadowWave}.uasset.
+- LaunchSnap fires at 2700 cm/s immediately. Opposite hand within 150 ms upgrades a live projectile via JoinSnap, 72 ms dual trail convergence then one swept projectile. If first already hit or hand route obstructed fire separately. Local flicker, cross cut, ground darkening on wave, dynamic shadow requested for final sentry light only.
+- Existing-material commandlet hit !IsRooted assertion. Recovered by generating distinct assets. Win64 module build and Alchemy.Snap.WallImpact passed incl immediate motion, joining, no third merge, finisher and wave. Verify true headset timing, stereo glare and shadow performance on hardware.
+
+### 2026-12-23 | Sentries in FMATunnel | Claude
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/IsdkSamplePawnClass.cpp: UpdateTraining now accepts level names MyTestLevel and FMATunnel.
+- Single-file compile passed. Module NOT linked: user's editor was open. Live Coding canceled with LiveCodingLimitError. Pending: close editor, full module build, Alchemy.Snap.WallImpact, confirm spawns in FMATunnel.
+- Follow-up: user approved closing the editor. Module built, Alchemy.Snap.WallImpact passed, PIE in FMATunnel spawned three sentries within about 1 s.
+
+### 2026-12-23 | Arm swing walking (replaces left grip stick) | Claude
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/{Public/ArmSwing.h,Public/IsdkSamplePawnClass.h,Private/IsdkSamplePawnClass.cpp,Private/ArmSwingTest.cpp}. Supersedes item 6 (UpdateLeftGrip) above.
+- FArmSwing::Update reads wrists relative to the head and counts only opposed forward/back strokes (16 cm relative travel or more). First half swing arms, the opposite one starts. 60 to 275 cm/s from swing pace, along head yaw. Coasts 0.35 s when a hand is lost. No fist needed. Paused while palms are together or the pouch is open.
+- UpdateArmSwing calls Walk, which keeps the old floor, slope and SweepWalk checks. Left snap now works while walking. Backward and sideways stick walking is gone. M_AlchemyStick.uasset is unused, not deleted.
+- Win64 module built. Alchemy.Move.ArmSwing (36/72/120 Hz) and Alchemy.Snap.WallImpact passed. Simulated wrists in PIE walked, stopped and were blocked by a sentry. Pending headset: real tracking at swing ends, comfort, false starts in combat.
+
+### 2026-12-23 | Fire sounds from the Mustang vs Envy clip | Claude
+- Content/Gloves/FireSFX/: 14 waves from SourceAudio/FireSFX, ATT_FireBlast, ATT_FireNear, CON_FireBlast, CON_FireLoop (max 5 voices each). Rebuild with Tools/FireFX/import_sfx.py (reimport overwrites asset settings).
+- Private/{SnapFireball,FireSentry,IsdkSamplePawnClass}.cpp and headers. Hand snap: original S_FingerSnap / S_FingerSnapFMA, kept at the user's request (SnapSparkOnly unused). No whoosh on snaps (tried, removed at the user's request); other fireballs carry it. Hit: random BlastClip or Medium02. Platform: Heavy01 plus JetRoar. Finisher: MassiveClip. Burning or launched enemy: SizzleSear. Scorch mark: AmbientBurn. Enemy charge: IgniteFlare. Enemy shot: RoarInferno. Pitch varies, except the finisher.
+- FireSnapExplosion01-03 imported but unused: they contain a snap, which would double the hand snap. S_FlameImpact and S_PlatformBoom are no longer referenced by this code, not deleted.
+- Win64 build, Alchemy.Snap.WallImpact and Alchemy.Move.ArmSwing passed. PIE in FMATunnel showed the effect sounds active at each event. Output was muted during the check. Pending by ear on headset: hand snap trigger, loudness balance, latency.
+
+### 2026-12-23 | Open-then-close grip walking (replaces arm swing) | Claude
+- Public/GripStick.h, Private/GripStickTest.cpp, IsdkSamplePawnClass.{h,cpp}. ArmSwing.h and ArmSwingTest.cpp removed; that entry above is superseded.
+- Left hand: open (curl >= .86 for .1 s), then fist (< .68 for .12 s, within 1 s of opening). Push the fist forward, back, left or right of where it closed to walk that way. 2.5 cm dead zone, full 275 cm/s at 20 cm, directions within 30 degrees of an axis snap to it. Opening the hand stops. Coasts .2 s when tracking drops. M_AlchemyStick circle is back.
+- Reset by clap, pouch, held item and left snap, so each needs a fresh open hand. Left snap is blocked while gripping.
+- Win64 build, Alchemy.Move.GripStick and Alchemy.Snap.WallImpact passed. PIE in FMATunnel with simulated wrists walked all four directions, stopped on opening and was blocked by a sentry. Pending headset: real hand tracking feel.
+
+### 2026-12-23 | Reach-and-close walking (replaces the grip stick) | Claude
+- Public/FistWalk.h, Private/FistWalkTest.cpp, IsdkSamplePawnClass.{h,cpp}. GripStick files and the circle component removed; the entry above is superseded. The user does not want a joystick or circle.
+- Left hand: open, then close within 1 s. Where the wrist is relative to the head when it closes picks forward, back, left or right (FFistWalk::PickSide). Direction locks to the view yaw at that moment. 200 cm/s until the hand opens. No walk when closed near rest or below 62 cm under the eyes. Coasts .3 s when tracking drops.
+- Same resets as before: clap, pouch, held item, left snap.
+- Win64 build, Alchemy.Move.FistWalk and Alchemy.Snap.WallImpact passed. PIE in FMATunnel with simulated wrists walked all four directions, stopped on opening and was blocked by a sentry. Pending headset: reach thresholds for the real arm length and tracking near the body.
+
+### 2026-12-23 | Thumb-up backward walk, both hands | Claude
+- FistWalk.h, FistWalkTest.cpp, IsdkSamplePawnClass.{h,cpp}. Extends the entry above.
+- Backward is now open hand, then fingers folded with the thumb up for .2 s (user's reference pose). Pulling the fist to the body no longer walks. Thumb = tip to index knuckle / hand length >= .6 with the thumb pointing up. Ends on opening (curl >= .95) or folding the thumb.
+- FistWalks[2]: either hand walks, positions mirrored, one at a time. A walking hand cannot snap, the other can. Any snap needs a fresh open hand before that hand walks.
+- Win64 build, Alchemy.Move.FistWalk and Alchemy.Snap.WallImpact passed. PIE in FMATunnel with simulated hands walked every direction with each hand. Pending headset: thumb and curl thresholds are estimates, not measured from tracked hands.
+
+## 2026-12-23 | Wall spike | Claude review
+- Goal: clap, separate, touch either bare hand to a vertical level wall. A blue pulse follows the surface, then a stone lance knocks the first sentry struck sideways. Equipped circles, floor, generated walls and no valid path retain prior handling.
+- Files under Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/: IsdkSamplePawnClass.cpp (UpdateAlchemyHands consumes bWallReady on successful cast), WallSpike.h/.cpp (AWallSpike::CastFrom and Tick), WallSpikeTest.cpp (FWallSpikeTest).
+- Selection: distance plus gaze along the wall, 90–1250 cm run and 55–850 cm depth. Sample every 35 cm. Travel at 1050 cm/s clamped to 0.25–1.2 s, extend in 0.19 s, retract by 1 s. One central swept tip calls AFireSentry::KnockAway. Two side shards are visual only. Uses existing wall sound, materials and ragdoll behavior including sizzle.
+- Verified MetaIsdkSampleEditor Win64 Development OculusInteractionSamples build and Alchemy.Wall.Spike (flat wall + FMATunnel static mesh collision at x400 on negative Y side to x1000, no premature damage, positive Y ragdoll velocity, no enemy fallback), Alchemy.Move.FistWalk and Alchemy.Snap.WallImpact.
+- Pending VR acceptance: test left/right touches after a clap, visual continuity at alcoves, one strike per clap, and ordinary placement on floors. No asset or map edits.
+
+## 2026-12-23 | Floor eruption and persistent spikes | Claude review
+- Supersedes floor fallback and timed retraction in the previous entry. Bare-hand clap + touch level floor (normal Z >= .8) now runs AWallSpike::CastFrom toward a supported sentry, ignoring capsules during ground sampling only. Failed cast retains normal placement. Equipped circles and generated walls keep prior logic.
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/WallSpike.cpp: Tick sweeps central tip, floor reach 245 cm. Floor and wall retain three nonblocking meshes until level ends. Clears path, destroys pulse/trail and disables tick after extension. FireSentry.h/.cpp: ELaunch::Floor lifts at 1040 cm/s plus pelvis impulse, Wall launches sideways, Fire retains sizzle.
+- WallSpikeTest.cpp: verified Win64 Development module build, Alchemy.Wall.Spike on mock and FMATunnel collision geometry (launch direction, delayed strike, three persistent nonblocking stones), Alchemy.Move.FistWalk and Alchemy.Snap.WallImpact passed. Pending headset gesture and visual check. No map edits.
+
+## 2026-12-23 | Solid and breakable spikes | Claude review
+- Supersedes nonblocking spike behavior. Both floor and wall clusters enable query collision on all three cones at full extension (0.19 s). Fist walking sweeps against them while ground lookup skips spikes. Initial overlaps allow escape. Hostile shots are blocked without destroying cover.
+- Files in Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/: WallSpike.h/.cpp (Tick, Shatter), AlchemyWall.h/.cpp (SweepWalk, shared CreateDebris and ThrowFragment), IsdkSamplePawnClass.cpp (Walk), SnapFireball.cpp (Tick), WallSpikeTest.cpp.
+- Player snap, single or paired, removes the whole cluster in one hit. Existing fire explosion and audio, 10+5+5 physics fragments distributed along the three axes, expire after 2.4 s. Paired shot retains delayed finisher.
+- Win64 Development OculusInteractionSamples build passed. Alchemy.Move.FistWalk, Alchemy.Snap.WallImpact and Alchemy.Wall.Spike passed. Mock and FMATunnel geometry checked walking sweep, hostile cover, single wall and paired floor destruction, 20 physics pieces and immediate path clearance. Real headset feel pending.
+
+### 2026-12-23 | Three rings: create, destroy, attack | Claude
+- User request. The pouch now holds only DA_RingCreate, DA_RingDestroy, DA_RingAttack (/Game/Inventory). Create is worn at start. PouchSlots is 3. DA_Platform, DA_Pillar, DA_Fire, DA_Volley, DA_Stone, DA_Sulfur are kept but not handed out.
+- All rings: clap, separate, touch. Create = AAlchemyWall. Destroy = new AAlchemyBreak: shatters AAlchemyWall and AWallSpike, scenery only gets flash, cracks and chips for 5 s. Real scenery destruction is left for later at the user's request. Attack = AWallSpike::CastFrom, fizzle when no enemy is reachable. Supersedes the bare-hand spike and bare-hand wall: a clap without a ring does nothing.
+- Files: InventoryItemDefinition.h (SurfaceBreak, SurfaceSpike), InventoryComponent.{h,cpp}, WristPouch.cpp, IsdkSamplePawnClass.cpp, new AlchemyBreak.{h,cpp}, RingTest.cpp.
+- Win64 build and Alchemy.Inventory.Rings, Move.FistWalk, Snap.WallImpact, Wall.Spike passed. PIE in FMATunnel with simulated hands checked all three. Pending headset: swapping rings, sound, feel.
+
+## 2026-12-23 | Spike blast and shrapnel | Claude review
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/: SnapFireball.cpp opts into AWallSpike::Shatter(Hit,true) for player snap shots only. WallSpike.h/.cpp adds USpikeBlast on the temporary debris actor. Ring destruction remains non-damaging. Existing paired finisher wave is separate.
+- Start launches exposed sentries within 250 cm of impact using KnockAway. Rock speed x1.45. TickComponent after physics sweeps each moving fragment against Visibility, retires on first hit or below 120 cm/s. One hit adds one existing RegisterSnap stack, a hit at READY launches ragdoll. No separate HP pool.
+- WallSpikeTest.cpp checks both orientations, close launch and hostile immunity plus controlled shard paths for cover, miss, one hit per chip and cumulative defeat. Win64 Development module built. Alchemy.Inventory.Rings, Move.FistWalk, Snap.WallImpact, Wall.Spike passed including FMATunnel geometry. Pending headset tuning for random fragment distribution.
+
+## 2026-12-23 - Claude Code: sulfur chain blast, wet gloves, tunnel mood, hot gloves
+- Pouch now has 4 slots: 3 rings + sulfur (6 lumps, +1 per 8 s while below 6). `UInventoryItemDefinition::bExplosive` marks sulfur.
+- `Public/ThrowTracker.h`: releasing an ingredient faster than 150 cm/s throws it (peak hand speed x1.3, max 1500). Rings still just drop.
+- `ASnapFireball::DetonateSulfur`: friendly impact within 45 cm, or any `Erupt` within 480 cm, sets off loose lumps. First lump is the giant blue/gold blast. Snap aim assist 6 degrees.
+- `Private/GloveFX.*` (component on the pawn): Heat per snap, Wet 3.5 s after water (shaking dries 4x faster). Wet snap = click + steam, no fire. `AIsdkSamplePawnClass::TrySnap` holds the snap logic.
+- `Private/WaterLeak.*`, `Private/TunnelMood.*`: 5 leaks and 1 mood actor in FMATunnel, tagged `TunnelFX`. `ATunnelMood::Shake` is called from `Erupt`; no-op in other levels.
+- `Private/SoftPuffs.*`: shared pool for smoke, steam and dust planes.
+- Assets: `Tools/TunnelFX/import_tunnel_fx.py` (repeatable, editor closed), `SourceAudio/Tunnel/make_tunnel_sfx.py`. M_FlameGlove got Heat/Wet, M_FT_Lantern and M_FT_Halo got Flicker.
+- Tests: `Alchemy.Inventory.Throw`, `Alchemy.Tunnel.Effects`; `Alchemy.Inventory.Rings` now expects 4 pouch slots. All 6 Alchemy tests pass; checked in PIE without a headset.
+- Not checked: real hands, sound by ear, Quest performance.
+
+## 2026-12-23 | Snap spike chain | Claude review
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/WallSpike.h/.cpp: Shatter(Hit,true) calls IgniteNeighbors. Range 350 cm from impact to closest visible solid cone surface, ignoring sentries. ChainDelay arms once for 0.16 s then Tick plays FX, shatters and propagates. Each cluster uses the existing 250 cm blast and damaging chips. No propagation from ring dismantle or hostile shots.
+- SnapFireball.h/.cpp: shared PlayExplosion for normal and chained blasts. Snap impact on a spike next to loose sulfur can trigger both. Paired finisher stays on initial shot.
+- WallSpikeTest.cpp: five floor clusters with a snap, delayed second and third, a shielded fourth and out-of-range fifth. Win64 Development module build and all 6 Alchemy tests passed. Pending VR timing and performance of dense groups.
+
+## 2026-12-23 | Attack ring ground spike row | Claude review
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/WallSpike.h and WallSpike.cpp: AWallSpike::CastFrom creates 1–6 ground sites based on horizontal distance / 205 cm. Intermediate sites follow the validated path and wave timing, skipping positions within 130 cm of the view. One moving trail, increasing heights, terminal 245 cm launch. Wall casts unchanged.
+- Each site retains independent cover, shatter, blast and chip damage. IgniteNeighbors uses NextInRow for an early snap while the next site is still growing, subject to the same distance and cover checks.
+- WallSpikeTest.cpp checks 6 m gives three sites, staggered emergence, terminal ragdoll, first-site collision, delayed chain through all three, 60 chips and path clearance on synthetic and FMATunnel collision geometry. Win64 Development module build and 6 Alchemy tests passed. Pending headset feel, early shot timing and long-row performance.
+
+## 2026-12-23 | Attack ring wall spike row | Claude review
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/WallSpike.cpp: AWallSpike::CastFrom shares the ground row logic with vertical walls. Projected horizontal distance / 205 cm, rounded and clamped 1–6. Re-probe each wall base, extend along wall normal, keep at least 130 cm between intermediate axes and the player. Last lance still hits the target sideways. IgniteNeighbors uses the next strike direction for early snaps.
+- Same directory WallSpikeTest.cpp: tested 6 m rows on both surfaces with synthetic and FMATunnel collision geometry. Verified staggered emergence, knockback direction, cover, snap at first site, delayed chain, 60 fragments across three sites, path clearance. Win64 Development module build and 6 Alchemy tests passed. Pending headset check for feel, occlusion and early shot.
+
+## 2026-12-23 | Lantern flicker fix | Claude Code
+- User report: no visible flicker on big explosions. Causes: dips were weak and ended while the blast light still covered them; spike blasts never called ATunnelMood::Shake.
+- TunnelMood.cpp: dips down to 8 % brightness, about 3.5 s, below three per second (photosensitivity limit, keep it). Flame, halo and light of one lantern dim together.
+- SnapFireball.cpp: Shake also on a snap that shatters spikes, and in PlayExplosion without a Shot (chained spikes). SnapFireball.h: forward declaration of UMaterialInstanceDynamic, SnapFireball.cpp: its include (single-file compile failed without them).
+- TunnelEffectsTest.cpp now measures the dimming after the blast, the flash rate and the spike chain. All 6 Alchemy tests passed on the 14:49 module; PIE in FMATunnel measured 100 % -> 8 % -> 100 %. The header/include lines came after that module and are only compile-checked.
+- Pending: look in the headset.

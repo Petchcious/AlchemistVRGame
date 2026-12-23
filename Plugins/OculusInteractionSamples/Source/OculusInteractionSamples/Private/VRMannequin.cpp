@@ -37,6 +37,51 @@ void UVRMannequin::SolveLimb(FName Upper, FName Lower, FName End, FVector Target
   }
 }
 
+void UVRMannequin::UpdateSentry(float Time, float Pain, bool bCasting)
+{
+  if (!GetSkinnedAsset()) return;
+  const FReferenceSkeleton& Skeleton = GetSkinnedAsset()->GetRefSkeleton();
+  const auto& Pose = Skeleton.GetRefBonePose();
+  if (BoneSpaceTransforms.Num() != Pose.Num()) return;
+  BoneSpaceTransforms = Pose;
+  if (Reference.IsEmpty())
+  {
+    Reference = Pose;
+    for (int32 I = 1; I < Pose.Num(); ++I)
+    {
+      Reference[I] *= Reference[Skeleton.GetParentIndex(I)];
+    }
+  }
+  const float Twist = FMath::Sin(Time * 13.f);
+  const float Flinch = FMath::Sin(Time * 19.f + .7f);
+  const float Breath = FMath::Sin(Time * 3.f);
+  const float Drop = Pain * (6.f + Flinch * 4.f);
+  BoneSpaceTransforms[GetBoneIndex(TEXT("pelvis"))].AddToTranslation(FVector(0,0,-Drop));
+  for (bool bLeft : {true,false})
+  {
+    const double Side = bLeft ? 1. : -1.;
+    FVector Hand(Side * 26., 17., 97. + Breath * 2.);
+    if (bCasting && !bLeft) Hand = FVector(-17, 62, 141);
+    const FVector Recoil(Side * (31. + Twist * 16.), 24. + Side * Flinch * 12.,
+                         138. + Side * 28. * FMath::Sin(Time * 16.f));
+    SolveLimb(bLeft ? TEXT("upperarm_l") : TEXT("upperarm_r"),
+              bLeft ? TEXT("lowerarm_l") : TEXT("lowerarm_r"),
+              bLeft ? TEXT("hand_l") : TEXT("hand_r"), FMath::Lerp(Hand, Recoil, Pain),
+              FVector(Side * .9,-.65,-1),true);
+    SolveLimb(bLeft ? TEXT("thigh_l") : TEXT("thigh_r"),
+              bLeft ? TEXT("calf_l") : TEXT("calf_r"),
+              bLeft ? TEXT("foot_l") : TEXT("foot_r"), FVector(Side*17, Side*10, 8.25),
+              FVector(Side*.15,1,0),false);
+  }
+  // Rotate the entire upper chain about the waist after solving the limbs.
+  const int32 Spine = GetBoneIndex(TEXT("spine_01"));
+  const FQuat Parent = Reference[Skeleton.GetParentIndex(Spine)].GetRotation();
+  const FQuat Bend = FRotator(Pain*Twist*13., Pain*Flinch*22., Breath*1.5 + Pain*(9.+17.*Twist)).Quaternion();
+  BoneSpaceTransforms[Spine].SetRotation(Parent.Inverse()*Bend*Reference[Spine].GetRotation());
+  MarkRefreshTransformDirty();
+  RefreshBoneTransforms();
+}
+
 void UVRMannequin::UpdateBody(const FTransform& View, const TOptional<FVector>& Left,
                               const TOptional<FVector>& Right, float DeltaSeconds)
 {

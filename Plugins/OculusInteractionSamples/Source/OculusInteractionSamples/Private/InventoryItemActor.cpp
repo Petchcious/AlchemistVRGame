@@ -126,6 +126,20 @@ void AInventoryItemActor::SetHeld(bool bHeld)
   }
 }
 
+void AInventoryItemActor::Throw(const FVector& Velocity)
+{
+  SetHeld(false);
+  Mesh->SetUseCCD(true);
+  Mesh->SetAngularDamping(5.f);  // Stop close to where it lands instead of rolling on.
+  Mesh->SetPhysicsLinearVelocity(Velocity);
+  Mesh->SetPhysicsAngularVelocityInDegrees(FMath::VRand() * 360.);
+}
+
+bool AInventoryItemActor::IsLooseExplosive() const
+{
+  return Item && Item->bExplosive && !bIsHeld && !IsStoring() && !IsActorBeingDestroyed();
+}
+
 void AInventoryItemActor::StoreAway(const FVector& Target)
 {
   SetHeld(true);

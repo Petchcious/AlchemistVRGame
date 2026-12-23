@@ -3,13 +3,20 @@
 #include "SnapFireball.h"
 #include "IsdkSamplePawnClass.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/MaterialBillboardComponent.h"
 #include "Camera/CameraComponent.h"
 #include "FireSentry.h"
+#include "FinisherWave.h"
+#include "Components/PointLightComponent.h"
+#include "Materials/Material.h"
+#include "VRMannequin.h"
 #include "HandCover.h"
 #include "FingerSnapGesture.h"
 #include "Engine/Engine.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
+#include "Engine/StaticMesh.h"
 #include "EngineUtils.h"
 #include "Misc/AutomationTest.h"
 
@@ -130,7 +137,8 @@ bool FSnapWallTest::RunTest(const FString&)
     {
       if (Mesh->GetComponentLocation().Y > 2000.)
       {
-        Mesh->IsSimulatingPhysics() ? ++RockCount : ++Sheets;
+        if (Mesh->IsSimulatingPhysics()) ++RockCount;
+        else if (Mesh->GetMaterial(0) && Mesh->GetMaterial(0)->GetMaterial()->GetFName() == TEXT("M_PlatformPillar")) ++Sheets;
       }
     }
   }
@@ -182,6 +190,146 @@ bool FSnapWallTest::RunTest(const FString&)
     Shoot();
   }
   TestEqual(TEXT("Health cannot go negative"), Player->Health, 0.f);
+  auto* Dummy = World->SpawnActor<AFireSentry>(FVector(0,3400,140), FRotator::ZeroRotator);
+  auto FireAt = [&](bool bSnap, float X)
+  {
+    auto* Ball = World->SpawnActor<ASnapFireball>(FVector(X,3000,140), FRotator(0,90,0));
+    if (bSnap)
+    {
+      Ball->EnableSnapArc();
+    }
+    Ball->Tick(.5f);
+    return Ball;
+  };
+  FireAt(false,0);
+  auto* Light = Dummy->FindComponentByClass<UPointLightComponent>();
+  TestTrue(TEXT("Impact lights Manny"), Light && Light->IsVisible());
+  TestNotNull(TEXT("Fire on hit"), Dummy->FindComponentByClass<UMaterialBillboardComponent>());
+  Dummy->SetOwner(Player);
+  auto* LiveManny = Dummy->FindComponentByClass<UVRMannequin>();
+  Dummy->Tick(.02f);
+  const FVector HandStart = LiveManny->GetSocketLocation(TEXT("hand_l"));
+  Dummy->Tick(.13f);
+  TestTrue(TEXT("Burning arm moves"), FVector::Dist(HandStart, LiveManny->GetSocketLocation(TEXT("hand_l"))) > 5.);
+  Dummy->Tick(1.7f);
+  TestFalse(TEXT("Light fades"), Light && Light->IsVisible());
+  TestNull(TEXT("Flames expire"), Dummy->FindComponentByClass<UMaterialBillboardComponent>());
+  TestEqual(TEXT("Palm fire cannot charge"), Dummy->GetStacks(), 0);
+  for (int32 Count = 1; Count <= 4; ++Count)
+  {
+    FireAt(true,0);
+    TestEqual(TEXT("One stack per hit"), Dummy->GetStacks(), Count);
+  }
+  FireAt(true,200);
+  TestEqual(TEXT("Miss keeps charge"), Dummy->GetStacks(), 4);
+  auto* Final = FireAt(true,0);
+  TestTrue(TEXT("Fifth hit defeats enemy"), Dummy->IsDefeated());
+  auto* Doll = Dummy->FindComponentByClass<USkeletalMeshComponent>();
+  TestTrue(TEXT("No early physics"), Doll && !Doll->IsSimulatingPhysics(TEXT("pelvis")));
+  TestTrue(TEXT("Impact before eruption"), Final->IsHidden() && !Final->IsActorBeingDestroyed());
+  TestFalse(TEXT("No early wave"), !!TActorIterator<AFinisherWave>(World));
+  auto* Arena = World->SpawnActor<AActor>();
+  auto* Surface = NewObject<UStaticMeshComponent>(Arena);
+  Arena->SetRootComponent(Surface);
+  Surface->SetStaticMesh(LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Cube.Cube")));
+  Surface->SetCollisionProfileName(TEXT("BlockAll"));
+  Surface->SetWorldScale3D(FVector(11,11,1));
+  Surface->SetWorldLocation(FVector(0,3400,-50));
+  Surface->RegisterComponent();
+  auto* NearEnemy = World->SpawnActor<AFireSentry>(FVector(220,3400,135), FRotator::ZeroRotator);
+  auto* EdgeEnemy = World->SpawnActor<AFireSentry>(FVector(-475,3400,135), FRotator::ZeroRotator);
+  auto* FarEnemy = World->SpawnActor<AFireSentry>(FVector(610,3400,135), FRotator::ZeroRotator);
+  Final->Tick(.12f);
+  int32 Waves = 0;
+  for (TActorIterator<AFinisherWave> It(World); It; ++It)
+  {
+    ++Waves;
+    TestTrue(TEXT("Ring on floor"), FMath::Abs(It->GetActorLocation().Z - 1.5) < .1);
+    It->Tick(.35f);
+    TestTrue(TEXT("Near enemy tumbles out"), NearEnemy->IsDefeated() &&
+        NearEnemy->FindComponentByClass<USkeletalMeshComponent>()->GetPhysicsLinearVelocity(TEXT("pelvis")).X > 300.);
+    TestFalse(TEXT("Outer enemy waits for front"), EdgeEnemy->IsDefeated());
+    TInlineComponentArray<UStaticMeshComponent*> Parts(*It);
+    int32 Chips = 0, Puffs = 0;
+    for (auto* Mesh : Parts)
+    {
+      TestFalse(TEXT("Cosmetic only"), Mesh->IsQueryCollisionEnabled());
+      const FVector Offset = Mesh->GetComponentLocation() - It->GetActorLocation();
+      if (Mesh->IsSimulatingPhysics())
+      {
+        const FVector Velocity = Mesh->GetPhysicsLinearVelocity();
+        TestTrue(TEXT("Up and outward"), Velocity.Z > 0 && FVector::DotProduct(Offset.GetSafeNormal2D(),Velocity)>0.);
+        ++Chips;
+      }
+      else if (Offset.Size2D() > 200.) ++Puffs;
+    }
+    TestEqual(TEXT("Radial debris"), Chips, 24);
+    TestEqual(TEXT("Expanding dust"), Puffs, 12);
+    It->Tick(1.4f);
+    TestTrue(TEXT("Edge reached on long frame"), EdgeEnemy->IsDefeated());
+    TestFalse(TEXT("Outside wave survives"), FarEnemy->IsDefeated());
+    TestFalse(TEXT("Finished dust stops ticking"), It->IsActorTickEnabled());
+  }
+  TestEqual(TEXT("One wave per finisher"), Waves, 1);
+  TestTrue(TEXT("Pelvis simulates after blast"), Doll && Doll->IsSimulatingPhysics(TEXT("pelvis")));
+  TestTrue(TEXT("Blast launches away and up"), Doll && Doll->GetPhysicsLinearVelocity(TEXT("pelvis")).Y > 300.
+      && Doll->GetPhysicsLinearVelocity(TEXT("pelvis")).Z > 200.);
+  TestTrue(TEXT("Final shot consumed"), Final->IsActorBeingDestroyed());
+  int32 Columns = 0;
+  int32 Novas = 0;
+  for (TActorIterator<AActor> It(World); It; ++It)
+  {
+    TInlineComponentArray<UStaticMeshComponent*> Meshes(*It);
+    for (auto* Mesh : Meshes)
+    {
+      Columns += Mesh->GetComponentLocation().Y > 3200. && Mesh->GetComponentScale().X > 12.;
+      if (Mesh->GetMaterial(0) && Mesh->GetMaterial(0)->GetMaterial()->GetFName() == TEXT("M_SnapNova"))
+      {
+        ++Novas;
+      }
+    }
+  }
+  TestEqual(TEXT("Giant crossed column"), Columns, 2);
+  TestEqual(TEXT("One nova per player hit on Manny"), Novas, 6);
+  Dummy->Tick(.7f);
+  TestFalse(TEXT("Finisher light fades after defeat"), Light && Light->IsVisible());
+  auto* GroundActor = World->SpawnActor<AActor>();
+  auto* GroundMesh = NewObject<UStaticMeshComponent>(GroundActor);
+  GroundActor->SetRootComponent(GroundMesh);
+  GroundMesh->SetStaticMesh(LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Cube.Cube")));
+  GroundMesh->SetCollisionProfileName(TEXT("BlockAll"));
+  GroundMesh->SetWorldLocation(FVector(0,5000,-50));
+  GroundMesh->RegisterComponent();
+  auto* Cloud = World->SpawnActor<ABlastCloud>(FVector(0,5000,120),FRotator::ZeroRotator);
+  Cloud->Init(160.f,true);
+  TestFalse(TEXT("Cloud does not intercept shots"), Cloud->GetRootComponent()->IsCollisionEnabled());
+  int32 Marks = 0;
+  for (TActorIterator<AActor> It(World); It; ++It)
+  {
+    auto* Mesh = It->FindComponentByClass<UStaticMeshComponent>();
+    if (Mesh && Mesh->GetMaterial(0) && Mesh->GetMaterial(0)->GetMaterial()->GetFName() == TEXT("M_BlastScorch"))
+    {
+      ++Marks;
+      TestTrue(TEXT("Scorch sits on floor"), FMath::Abs(Mesh->GetComponentLocation().Z-.6)<.05);
+      TestFalse(TEXT("Scorch does not block hands"), Mesh->IsCollisionEnabled());
+    }
+  }
+  TestEqual(TEXT("Finisher and test floor marks"), Marks, 2);
+  auto* Pair = World->SpawnActor<ASnapFireball>(FVector(610,3100,135), FRotator(0,90,0));
+  Pair->EnableSnapArc();
+  Pair->Tick(.02f);
+  TestTrue(TEXT("Single launches immediately at 27 m/s"), FMath::IsNearlyEqual(Pair->GetActorLocation().Y,3154.,.1));
+  TestTrue(TEXT("Other hand joins in flight"), Pair->JoinSnap(FVector(680,3100,135)));
+  TestFalse(TEXT("Cannot add a third hand"), Pair->JoinSnap(FVector(550,3100,135)));
+  Pair->Tick(.036f);
+  TestTrue(TEXT("Converges between hands"), Pair->GetActorLocation().X > 610 && Pair->GetActorLocation().X < 645);
+  Pair->Tick(.036f);
+  TestFalse(TEXT("No explosion at junction"), FarEnemy->IsDefeated());
+  Pair->Tick(.15f);
+  TestTrue(TEXT("Paired hit bypasses stacking"), FarEnemy->IsDefeated() && Pair->IsHidden());
+  Pair->Tick(.12f);
+  TestTrue(TEXT("Paired eruption launches Manny"),
+      FarEnemy->FindComponentByClass<USkeletalMeshComponent>()->IsSimulatingPhysics(TEXT("pelvis")));
   GEngine->DestroyWorldContext(World);
   World->DestroyWorld(false);
   return true;

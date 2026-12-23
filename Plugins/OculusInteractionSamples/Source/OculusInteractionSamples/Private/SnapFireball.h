@@ -4,6 +4,26 @@
 #include "GameFramework/Actor.h"
 #include "SnapFireball.generated.h"
 
+class UMaterialInstanceDynamic;
+
+UCLASS(Transient, NotPlaceable)
+class ABlastCloud : public AActor
+{
+  GENERATED_BODY()
+ public:
+  ABlastCloud();
+  void Init(float Diameter, bool bIce);
+  virtual void Tick(float DeltaSeconds) override;
+ private:
+  void FaceView();
+  UPROPERTY()
+  TObjectPtr<UStaticMeshComponent> Cloud;
+  UPROPERTY()
+  TObjectPtr<UMaterialInterface> Scorch;
+  UPROPERTY()
+  TObjectPtr<USoundBase> Smoulder;
+};
+
 UCLASS(Transient, NotPlaceable)
 class ASnapFireball : public AActor
 {
@@ -11,19 +31,50 @@ class ASnapFireball : public AActor
 
  public:
   ASnapFireball();
-  void EnableSnapArc() { bSnapArc = true; }
+  void EnableSnapArc(bool bDouble = false) { bSnapArc = true; bPaired = bDouble; }
+  bool JoinSnap(FVector OtherHand);
   void SetHostile() { bHostile = true; }
   static void Charge(AActor& Source);
+  static void PlayExplosion(AActor& Source, const FHitResult& Hit, const ASnapFireball* Shot = nullptr);
+  // Sets off loose sulfur around Point, nearest first. Returns false when there is none.
+  static bool DetonateSulfur(AActor& Source, const FVector& Point, float Radius, float Delay = 0.f);
   virtual void BeginPlay() override;
   virtual void Tick(float DeltaSeconds) override;
   // Call before BeginPlay (deferred spawn). 1 is the finger-snap fireball.
   void SetPower(float InPower) { Power = FMath::Max(0.1f, InPower); }
 
  private:
-  void Explode(const FHitResult& Hit);
-  void DetonatePlatform(FVector Center);
+  void SpawnCloud(FVector Center, float Diameter);
+  void Erupt(FVector Center, bool bFinisher);
+  void SpawnWave(FVector Center);
+  void SetFlame(bool bBlue);
+  void SulfurStep(int32 Step);
+  bool bSulfur = false;
+  bool bGiant = false;
+  float SulfurDelay = 0.f;
+  float SulfurAge = 0.f;
+  int32 SulfurSteps = 0;
+  void ImpactFrame(FVector Center, float Size, bool bNova = false);
+  UPROPERTY()
+  TObjectPtr<UMaterialInterface> NovaMaterial;
+  float FinishDelay = 0.f;
+  TWeakObjectPtr<class AFireSentry> FinisherTarget;
+  UPROPERTY()
+  TObjectPtr<UMaterialInterface> ImpactMaterial;
   void UpdateArc();
+  UStaticMeshComponent* CreateTrail();
+  void DrawTrail(UStaticMeshComponent* Trail, FVector From, FVector To);
+  UPROPERTY()
+  TObjectPtr<UStaticMeshComponent> SecondTrail;
+  FVector SecondOrigin = FVector::ZeroVector;
+  FVector JoinPoint = FVector::ZeroVector;
+  FVector AimPoint = FVector::ZeroVector;
+  FVector TrailStart = FVector::ZeroVector;
+  float JoinStart = 0.f;
+  float JoinEnd = 0.f;
+  float ExtraFlightTime = 0.f;
   bool bSnapArc = false;
+  bool bPaired = false;
   bool bHostile = false;
   FLinearColor ArcData = FLinearColor::Black;
 
@@ -36,15 +87,25 @@ class ASnapFireball : public AActor
   UPROPERTY()
   TObjectPtr<UMaterialInstanceDynamic> ArcInstance;
   UPROPERTY()
-  TArray<TObjectPtr<UStaticMeshComponent>> Ribbons;
+  TObjectPtr<UStaticMeshComponent> Ribbon;
 
   UPROPERTY()
   TObjectPtr<UMaterialInterface> Fire;
 
   UPROPERTY()
-  TObjectPtr<USoundBase> ImpactSound;
+  TArray<TObjectPtr<USoundBase>> BlastSounds;
   UPROPERTY()
-  TObjectPtr<USoundBase> PlatformBoom;
+  TObjectPtr<USoundBase> EruptSound;
+  UPROPERTY()
+  TObjectPtr<USoundBase> FinisherSound;
+  UPROPERTY()
+  TObjectPtr<USoundBase> PillarSound;
+  UPROPERTY()
+  TObjectPtr<USoundBase> WhooshSound;
+  UPROPERTY()
+  TObjectPtr<USoundBase> RoarSound;
+  UPROPERTY()
+  TObjectPtr<USoundBase> ChargeSound;
   UPROPERTY()
   TObjectPtr<UMaterialInterface> Pillar;
 

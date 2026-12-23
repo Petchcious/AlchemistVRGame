@@ -29,6 +29,8 @@ class AInventoryItemActor : public AActor
 
   void SetHeld(bool bHeld);
   bool IsHeld() const { return bIsHeld; }
+  void Throw(const FVector& Velocity);
+  bool IsLooseExplosive() const;
   // Shrinks into the pocket, then destroys itself.
   void StoreAway(const FVector& Target);
   bool IsStoring() const { return StoreTime >= 0; }

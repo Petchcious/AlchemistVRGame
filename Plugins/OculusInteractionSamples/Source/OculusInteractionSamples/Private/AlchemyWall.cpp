@@ -1,4 +1,5 @@
 #include "AlchemyWall.h"
+#include "WallSpike.h"
 #include "Engine/World.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -50,7 +51,7 @@ bool AAlchemyWall::SweepWalk(UWorld& World, FVector Start, FVector End, float Ha
   while (World.SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_Visibility,
                                    FCollisionShape::MakeCapsule(18.f, HalfHeight), Query))
   {
-    if (!Hit.bStartPenetrating || !Cast<AAlchemyWall>(Hit.GetActor()))
+    if (!Hit.bStartPenetrating || (!Cast<AAlchemyWall>(Hit.GetActor()) && !Cast<AWallSpike>(Hit.GetActor())))
     {
       return true;
     }
@@ -128,16 +129,8 @@ void AAlchemyWall::Shatter(const FHitResult& Hit)
     return;
   }
   Stone->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-  FActorSpawnParameters Params;
-  Params.ObjectFlags |= RF_Transient;
-  if (AActor* Debris = GetWorld()->SpawnActor<AActor>(Params))
+  if (AActor* Debris = CreateDebris(*GetWorld(),Hit.ImpactPoint))
   {
-    auto* Origin = NewObject<USceneComponent>(Debris);
-    Debris->SetRootComponent(Origin);
-    Origin->SetWorldLocation(Hit.ImpactPoint);
-    Origin->RegisterComponent();
-    Debris->SetLifeSpan(2.4f);
-
     // Split along the two broad axes of the current (possibly still growing) wall.
     const FTransform Wall = Stone->GetComponentTransform();
     const bool bFloor = GetActorUpVector().Z > 0.7;
@@ -150,28 +143,51 @@ void AAlchemyWall::Shatter(const FHitResult& Hit)
       const FVector Local = bFloor ? FVector(Across, Depth, Height) : FVector(Depth, Across, Height);
       const FVector Position = Wall.TransformPosition(Local);
       const FVector Cell = Wall.GetScale3D() * (bFloor ? FVector(.2, 1./DebrisLayers, .25) : FVector(1./DebrisLayers, .2, .25));
-      const FVector Size = Cell * FVector(FMath::FRandRange(.35f,.95f), FMath::FRandRange(.4f,.95f),
-                                         FMath::FRandRange(.38f,.95f));
-      auto* Rock = NewObject<UStaticMeshComponent>(Debris);
-      Rock->SetStaticMesh(Stone->GetStaticMesh());
-      Rock->SetMaterial(0, Stone->GetMaterial(0));
-      Rock->SetWorldTransform(FTransform(Wall.GetRotation(), Position, Size.ComponentMax(FVector(.025))));
-      Rock->SetCastShadow(false);
-      Rock->SetGenerateOverlapEvents(false);
-      Rock->SetCollisionObjectType(ECC_PhysicsBody);
-      Rock->SetCollisionResponseToAllChannels(ECR_Ignore);
-      Rock->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
-      Rock->SetCollisionEnabled(ECollisionEnabled::PhysicsOnly);
-      Rock->RegisterComponent();
-      Rock->SetSimulatePhysics(true);
-      const FVector Outward = (Position - Hit.ImpactPoint + Hit.ImpactNormal * 45.).GetSafeNormal();
-      const FVector Kick = Outward * FMath::FRandRange(220.f, 510.f) + FMath::VRand() * 125.f;
-      Rock->SetPhysicsLinearVelocity(bPlatform ? Kick * 1.55 + FVector::UpVector * 490.
-                                               : Kick + FVector::UpVector * 270.);
-      Rock->SetPhysicsAngularVelocityInDegrees(FMath::VRand() * FMath::FRandRange(200.f, 740.f));
+      ThrowFragment(*Debris, Hit, Wall.GetRotation(), Position, Cell, bPlatform);
     }
   }
   Destroy();
+}
+
+AActor* AAlchemyWall::CreateDebris(UWorld& World, FVector Impact)
+{
+  FActorSpawnParameters Params;
+  Params.ObjectFlags |= RF_Transient;
+  auto* Debris = World.SpawnActor<AActor>(Params);
+  if (Debris)
+  {
+    auto* Origin = NewObject<USceneComponent>(Debris);
+    Debris->SetRootComponent(Origin);
+    Origin->SetWorldLocation(Impact);
+    Origin->RegisterComponent();
+    Debris->SetLifeSpan(2.4f);
+  }
+  return Debris;
+}
+
+void AAlchemyWall::ThrowFragment(AActor& Debris, const FHitResult& Hit, FQuat Rotation,
+                                 FVector Position, FVector Cell, bool bHeavy)
+{
+  const auto* TemplateStone = GetDefault<AAlchemyWall>()->Stone.Get();
+  const FVector Size = Cell * FVector(FMath::FRandRange(.35f,.95f), FMath::FRandRange(.4f,.95f),
+                                     FMath::FRandRange(.38f,.95f));
+  auto* Rock = NewObject<UStaticMeshComponent>(&Debris);
+  Rock->SetStaticMesh(TemplateStone->GetStaticMesh());
+  Rock->SetMaterial(0, TemplateStone->GetMaterial(0));
+  Rock->SetWorldTransform(FTransform(Rotation, Position, Size.ComponentMax(FVector(.025))));
+  Rock->SetCastShadow(false);
+  Rock->SetGenerateOverlapEvents(false);
+  Rock->SetCollisionObjectType(ECC_PhysicsBody);
+  Rock->SetCollisionResponseToAllChannels(ECR_Ignore);
+  Rock->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
+  Rock->SetCollisionEnabled(ECollisionEnabled::PhysicsOnly);
+  Rock->RegisterComponent();
+  Rock->SetSimulatePhysics(true);
+  const FVector Outward = (Position - Hit.ImpactPoint + Hit.ImpactNormal * 45.).GetSafeNormal();
+  const FVector Kick = Outward * FMath::FRandRange(220.f, 510.f) + FMath::VRand() * 125.f;
+  Rock->SetPhysicsLinearVelocity(bHeavy ? Kick * 1.55 + FVector::UpVector * 490.
+                                           : Kick + FVector::UpVector * 270.);
+  Rock->SetPhysicsAngularVelocityInDegrees(FMath::VRand() * FMath::FRandRange(200.f, 740.f));
 }
 
 void AAlchemyWall::Tick(float DeltaSeconds)

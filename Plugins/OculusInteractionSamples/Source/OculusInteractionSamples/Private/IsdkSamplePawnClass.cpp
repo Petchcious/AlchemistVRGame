@@ -25,8 +25,11 @@
 #include "Components/TextRenderComponent.h"
 #include "FireSentry.h"
 #include "HandCover.h"
+#include "GloveFX.h"
 #include "SnapFireball.h"
 #include "AlchemyWall.h"
+#include "AlchemyBreak.h"
+#include "WallSpike.h"
 #include "Components/SkinnedMeshComponent.h"
 #include "Core/IsdkConditional.h"
 #include "DataSources/IsdkIHandJoints.h"
@@ -65,6 +68,7 @@ AIsdkSamplePawnClass::AIsdkSamplePawnClass()
       CreateDefaultSubobject<UEnhancedInputComponent>("EnhancedInputComponent");
   InputComponent = EnhancedInputComponent;
   Inventory = CreateDefaultSubobject<UInventoryComponent>(TEXT("Inventory"));
+  Gloves = CreateDefaultSubobject<UGloveFX>(TEXT("Gloves"));
 
   AutoPossessPlayer = EAutoReceiveInput::Player0;
 }
@@ -91,18 +95,6 @@ void AIsdkSamplePawnClass::BeginPlay()
     Zone->RegisterComponent();
     HitZones.Add(Zone);
   }
-
-  GripCircle = NewObject<UStaticMeshComponent>(this, TEXT("AlchemyStick"));
-  GripCircle->SetupAttachment(GetRootComponent());
-  GripCircle->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-  GripCircle->SetCastShadow(false);
-  GripCircle->SetOnlyOwnerSee(true);
-  GripCircle->SetVisibility(false);
-  GripCircle->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")));
-  GripCircle->SetRelativeScale3D(FVector(0.32));
-  GripMaterial = GripCircle->CreateDynamicMaterialInstance(0, LoadObject<UMaterialInterface>(
-      nullptr, TEXT("/Game/Gloves/M_AlchemyStick.M_AlchemyStick")));
-  GripCircle->RegisterComponent();
 
   FingerSnapSounds.Reset();
   for (const TCHAR* Path : {TEXT("/Game/Gloves/S_FingerSnap.S_FingerSnap"),
@@ -165,7 +157,8 @@ void AIsdkSamplePawnClass::BeginPlay()
       if (Mesh && (Mesh->GetFName() == TEXT("SK_OpenXRHand_Left") ||
                    Mesh->GetFName() == TEXT("SK_OpenXRHand_Right")))
       {
-        Component->SetMaterial(0, GloveMaterial);
+        Gloves->Bind(Mesh->GetFName() == TEXT("SK_OpenXRHand_Left") ? 0 : 1,
+            Component->CreateDynamicMaterialInstance(0, GloveMaterial));
       }
     }
   }
@@ -206,12 +199,14 @@ void AIsdkSamplePawnClass::UpdateTraining(UCameraComponent* View, float DeltaSec
     Health = 100.f;
     RefreshHealth();
   }
-  if (!View || IsValid(Sentry) || (TrainingDelay -= DeltaSeconds) > 0.f)
+  Sentries.RemoveAll([](const auto& Entry) { return !IsValid(Entry.Get()); });
+  if (!View || Sentries.Num() >= 3 || (TrainingDelay -= DeltaSeconds) > 0.f)
   {
     return;
   }
   TrainingDelay = 2.f;
-  if (UGameplayStatics::GetCurrentLevelName(this, true) != TEXT("MyTestLevel"))
+  const FString LevelName = UGameplayStatics::GetCurrentLevelName(this, true);
+  if (LevelName != TEXT("MyTestLevel") && LevelName != TEXT("FMATunnel"))
   {
     return;
   }
@@ -230,7 +225,7 @@ void AIsdkSamplePawnClass::UpdateTraining(UCameraComponent* View, float DeltaSec
   }
   const FVector Start = View->GetComponentLocation() - FVector::UpVector * 28.;
   FCollisionQueryParams Query(SCENE_QUERY_STAT(SentryPlacement), false, this);
-  for (float Yaw : {0.f, 40.f, -40.f, 80.f, -80.f})
+  for (float Yaw : {0.f, 21.f, -21.f, 42.f, -42.f, 63.f, -63.f})
   {
     const FVector Direction = FRotator(0, View->GetComponentRotation().Yaw + Yaw, 0).Vector();
     const FVector Point = Start + Direction * 600.;
@@ -239,8 +234,21 @@ void AIsdkSamplePawnClass::UpdateTraining(UCameraComponent* View, float DeltaSec
     {
       FActorSpawnParameters Params;
       Params.Owner = this;
-      Sentry = GetWorld()->SpawnActor<AFireSentry>(Point, (-Direction).Rotation(), Params);
-      break;
+      FHitResult Floor;
+      if (!GetWorld()->LineTraceSingleByChannel(Floor, Point, Point - FVector::UpVector * 400.,
+          ECC_Visibility, Query) || Floor.ImpactNormal.Z < .8 || Cast<AAlchemyWall>(Floor.GetActor()))
+      {
+        continue;
+      }
+      const FVector Chest = Floor.ImpactPoint + FVector::UpVector * 135.;
+      if (GetWorld()->OverlapBlockingTestByChannel(Chest - FVector::UpVector * 41., FQuat::Identity,
+          ECC_Visibility, FCollisionShape::MakeCapsule(32.f, 92.f), Query)) continue;
+      if (auto* Enemy = GetWorld()->SpawnActor<AFireSentry>(Chest, (-Direction).Rotation(), Params))
+      {
+        Enemy->Stagger(Sentries.Num());
+        Sentries.Add(Enemy);
+        if (Sentries.Num() >= 3) break;
+      }
     }
   }
 }
@@ -283,14 +291,95 @@ void AIsdkSamplePawnClass::UpdateHitZones(const UCameraComponent* View)
   }
 }
 
+bool AIsdkSamplePawnClass::FindSulfurAim(const FVector& Eye, const FVector& Look, const FVector& From,
+    FVector& Target) const
+{
+  double Best = FMath::Cos(FMath::DegreesToRadians(6.));
+  bool bFound = false;
+  for (TActorIterator<AInventoryItemActor> It(GetWorld()); It; ++It)
+  {
+    // Slightly above the middle, so the shot does not scrape the floor first.
+    const FVector Lump = It->GetActorLocation() + FVector::UpVector * 5.;
+    const double Facing = FVector::DotProduct((Lump - Eye).GetSafeNormal(), Look);
+    if (!It->IsLooseExplosive() || Facing < Best || FVector::Distance(From, Lump) > 880.)
+    {
+      continue;
+    }
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(SulfurSight), false, this);
+    Query.AddIgnoredActor(*It);
+    if (!GetWorld()->LineTraceTestByChannel(Eye, Lump, ECC_Visibility, Query))
+    {
+      Best = Facing;
+      Target = Lump;
+      bFound = true;
+    }
+  }
+  return bFound;
+}
+
+bool AIsdkSamplePawnClass::TrySnap(FVector SnapLocation, bool bLeft)
+{
+  if (!Gloves->Snap(bLeft ? 0 : 1, SnapLocation))
+  {
+    return false;
+  }
+  if (!FingerSnapSounds.IsEmpty())
+  {
+    UGameplayStatics::PlaySoundAtLocation(this, FingerSnapSounds[FMath::RandHelper(FingerSnapSounds.Num())], SnapLocation);
+  }
+  const UCameraComponent* Camera = FindComponentByClass<UCameraComponent>();
+  FRotator Aim = Camera ? Camera->GetComponentRotation() : GetViewRotation();
+  if (Camera)
+  {
+    const FVector Eye = Camera->GetComponentLocation();
+    FHitResult Target;
+    FVector Lump;
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(SnapSight), false, this);
+    if (GetWorld()->LineTraceSingleByChannel(Target, Eye, Eye + Aim.Vector() * 950., ECC_Visibility, Query)
+        && Cast<AFireSentry>(Target.GetActor()) &&
+        FVector::DotProduct(Target.ImpactPoint - SnapLocation, Aim.Vector()) > 0.)
+    {
+      Aim = (Target.ImpactPoint - SnapLocation).Rotation();
+    }
+    else if (FindSulfurAim(Eye, Aim.Vector(), SnapLocation, Lump))
+    {
+      Aim = (Lump - SnapLocation).Rotation();
+    }
+  }
+  LaunchSnap(FTransform(Aim, SnapLocation), bLeft);
+  return true;
+}
+
+void AIsdkSamplePawnClass::LaunchSnap(const FTransform& Shot, bool bLeft)
+{
+  const double Now = GetWorld()->GetTimeSeconds();
+  if (RecentSnap.IsValid() && bLeft != bPendingLeft && Now <= PendingUntil &&
+      RecentSnap->JoinSnap(Shot.GetLocation()))
+  {
+    RecentSnap.Reset();
+    return;
+  }
+  if (auto* Spark = GetWorld()->SpawnActorDeferred<ASnapFireball>(
+      ASnapFireball::StaticClass(), Shot, this, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn))
+  {
+    Spark->EnableSnapArc();
+    Spark->FinishSpawning(Shot);
+    RecentSnap = Spark;
+    PendingUntil = Now + .15;
+    bPendingLeft = bLeft;
+  }
+}
+
 void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
 {
   Super::Tick(DeltaSeconds);
   LastDeltaSeconds = DeltaSeconds;
   if (!IsLocallyControlled())
   {
+    RecentSnap.Reset();
     UpdateHitZones(nullptr);
-    UpdateLeftGrip(FVector::ZeroVector, 2.f, DeltaSeconds);
+    FistWalks[0] = FistWalks[1] = {};
+    bWalking = false;
     bPalmsTogether = false;
     bWallReady = false;
     for (FTrackedSnapHand& Hand : TrackedSnapHands)
@@ -315,7 +404,9 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
   UCameraComponent* ViewCamera = FindComponentByClass<UCameraComponent>();
   UpdateTraining(ViewCamera, DeltaSeconds);
   TOptional<FVector> LeftWrist, RightWrist;
-  float LeftCurl = 2.f;
+  float Curls[2] = {2.f, 2.f};
+  float Thumbs[2] = {0.f, 0.f};
+  FVector Tips[2][2] = {{FVector::ZeroVector, FVector::ZeroVector}, {FVector::ZeroVector, FVector::ZeroVector}};
   for (FTrackedSnapHand& Hand : TrackedSnapHands)
   {
     UIsdkHandMeshComponent* Mesh = Hand.Mesh.Get();
@@ -381,6 +472,8 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
     Palms.Add(Root.TransformPosition(Palm));
     IndexTips.Add(Root.TransformPosition(Joint(EIsdkHandBones::HandIndexTip)));
     MiddleTips.Add(Root.TransformPosition(MiddleTip));
+    Tips[bLeft ? 0 : 1][0] = IndexTips.Last();
+    Tips[bLeft ? 0 : 1][1] = MiddleTips.Last();
     const FVector ContactPoint = FMath::ClosestPointOnSegment(ThumbTip, MiddleDistal, MiddleTip);
     const float PinchGap = FVector::Distance(ThumbTip, ContactPoint) / HandLength;
     const float PalmDistance = FVector::Distance(MiddleTip, Palm) / HandLength;
@@ -413,47 +506,48 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
       bBlockSnap = Inv.SnapBlock > 0.f || IsHolding(bLeft ? 0 : 1) || bSelecting ||
                    (!bLeft && bUnequipPending) || (bLeft && Inv.bPinching);
     }
-    if (bLeft)
     {
-      // Require all four fingers to curl so a pinch alone cannot start walking.
-      LeftCurl = PalmDistance;
+      // All four fingers must open before the wrist pouch does.
+      float& Curl = Curls[bLeft ? 0 : 1];
+      Curl = PalmDistance;
       for (EIsdkHandBones Finger : {EIsdkHandBones::HandIndexTip, EIsdkHandBones::HandRingTip,
                                    EIsdkHandBones::HandPinkyTip})
       {
-        LeftCurl = FMath::Max(LeftCurl, float(FVector::Distance(Joint(Finger), Palm) / HandLength));
+        Curl = FMath::Max(Curl, float(FVector::Distance(Joint(Finger), Palm) / HandLength));
       }
-      if (bWalking)
-      {
-        *Hand.Gesture = {};
-        continue;
-      }
+      const FVector ThumbWay = Root.TransformVector(ThumbTip - Joint(EIsdkHandBones::HandThumb2)).GetSafeNormal();
+      Thumbs[bLeft ? 0 : 1] = ThumbWay.Z > .4
+          ? float(FVector::Distance(ThumbTip, Joint(EIsdkHandBones::HandIndex1)) / HandLength) : 0.f;
     }
-    if (bBlockSnap)
+    // Closing the walking fist must not count as a snap.
+    if (bBlockSnap || FistWalks[bLeft ? 0 : 1].IsWalking())
     {
       *Hand.Gesture = {};
       continue;
     }
-    if (Hand.Gesture->Update(DeltaSeconds, PinchGap, PalmDistance) && !FingerSnapSounds.IsEmpty())
+    if (Hand.Gesture->Update(DeltaSeconds, PinchGap, PalmDistance))
     {
-      const FVector SnapLocation = Root.TransformPosition(MiddleTip);
-      const int32 SoundIndex = FMath::RandHelper(FingerSnapSounds.Num());
-      UGameplayStatics::PlaySoundAtLocation(this, FingerSnapSounds[SoundIndex], SnapLocation);
-      const UCameraComponent* Camera = FindComponentByClass<UCameraComponent>();
-      const FRotator Aim = Camera ? Camera->GetComponentRotation() : GetViewRotation();
-      const FTransform Shot(Aim, SnapLocation);
-      if (auto* Spark = GetWorld()->SpawnActorDeferred<ASnapFireball>(
-              ASnapFireball::StaticClass(), Shot, this, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn))
-      {
-        Spark->EnableSnapArc();
-        Spark->FinishSpawning(Shot);
-      }
+      TrySnap(Root.TransformPosition(MiddleTip), bLeft);
+      // Fingers can fold into a fist after a snap. Ask for an open hand again.
+      FistWalks[bLeft ? 0 : 1] = {};
     }
+  }
+  for (int32 Index = 0; Index < 2; ++Index)
+  {
+    Gloves->UpdateHand(Index, InventoryHands[Index].bTracked, InventoryHands[Index].Palm, Tips[Index][0], Tips[Index][1],
+        DeltaSeconds);
+  }
+  if (ViewCamera)
+  {
+    Gloves->UpdatePuffs(DeltaSeconds, ViewCamera->GetComponentLocation());
   }
   UpdateAlchemyHands(Palms, IndexTips, MiddleTips);
   const FVector BeforeMove = GetActorLocation();
-  LastLeftCurl = LeftCurl;
-  // An item in the left hand closes the fist without meaning to walk.
-  UpdateLeftGrip(LeftWrist.Get(FVector::ZeroVector), IsHolding(0) ? 2.f : LeftCurl, DeltaSeconds);
+  LastLeftCurl = Curls[0];
+  UpdateFistWalk(false, LeftWrist.IsSet(), LeftWrist.Get(FVector::ZeroVector), Curls[0], Thumbs[0], DeltaSeconds);
+  // The left walk may just have moved the pawn, and the camera with it.
+  UpdateFistWalk(true, RightWrist.IsSet(), RightWrist.Get(FVector::ZeroVector) + GetActorLocation() - BeforeMove,
+      Curls[1], Thumbs[1], DeltaSeconds);
   const FVector Movement = GetActorLocation() - BeforeMove;
   for (FInventoryHand& Hand : InventoryHands)
   {
@@ -573,71 +667,48 @@ void AIsdkSamplePawnClass::VRHeightOffset(float Centimeters)
 #endif
 }
 
-void AIsdkSamplePawnClass::UpdateLeftGrip(FVector WristWorld, float CurlDistance, float DeltaSeconds)
+void AIsdkSamplePawnClass::UpdateFistWalk(bool bRightHand, bool bTracked, FVector WristWorld,
+    float CurlDistance, float ThumbUp, float DeltaSeconds)
 {
-  if (!GripCircle)
+  const UCameraComponent* View = FindComponentByClass<UCameraComponent>();
+  const int32 Index = bRightHand ? 1 : 0;
+  FFistWalk& Fist = FistWalks[Index];
+  const bool bOtherWalks = FistWalks[1 - Index].IsWalking();
+  // Clapping, holding an item or using the pouch also closes the hands.
+  if (!View || !IsLocallyControlled() || bPalmsTogether || bPouchOpen || IsHolding(Index) || bOtherWalks)
   {
-    return;
+    Fist = {};
   }
-  const bool bClosed = CurlDistance < (bWalking ? 0.86f : 0.68f);
-  if (!bClosed || bPalmsTogether || !IsLocallyControlled() || WristWorld.ContainsNaN())
+  else
   {
-    GripTime = 0;
-    bWalking = false;
-    GripCircle->SetVisibility(false);
-    return;
+    const FRotator Facing(0, View->GetComponentRotation().Yaw, 0);
+    Fist.Update(DeltaSeconds, bTracked, CurlDistance, ThumbUp,
+        Facing.UnrotateVector(WristWorld - View->GetComponentLocation()), Facing.Yaw, bRightHand);
   }
+  bWalking = Fist.IsWalking() || bOtherWalks;
+  if (Fist.IsWalking())
+  {
+    Walk(Fist.GetDirection(), Fist.GetSpeed(), DeltaSeconds);
+  }
+}
 
-  // Subtract virtual travel from the tracked hand so movement cannot feed back into the stick.
-  const FVector Wrist = WristWorld - GetActorLocation();
-  if (!bWalking)
-  {
-    GripTime += DeltaSeconds;
-    if (GripTime < 0.12f)
-    {
-      return;
-    }
-    GripOrigin = Wrist;
-    const UCameraComponent* View = FindComponentByClass<UCameraComponent>();
-    GripYaw = View ? View->GetComponentRotation().Yaw : GetViewRotation().Yaw;
-    bWalking = true;
-    GripCircle->SetWorldLocationAndRotation(WristWorld - FVector::UpVector * 12, FRotator::ZeroRotator);
-    GripCircle->SetVisibility(true);
-  }
-
-  const FVector Offset = Wrist - GripOrigin;
-  // Snap near-forward/back/left/right pushes onto that axis so walking stays straight.
-  FVector Direction = Offset.GetSafeNormal2D();
-  if (!Direction.IsNearlyZero())
-  {
-    const float Angle = FMath::FindDeltaAngleDegrees(GripYaw, float(Direction.Rotation().Yaw));
-    const float Axis = FMath::RoundToFloat(Angle / 90.f) * 90.f;
-    if (FMath::Abs(Angle - Axis) <= 30.f)
-    {
-      Direction = FRotator(0, GripYaw + Axis, 0).Vector();
-    }
-  }
-  const float Strength = FMath::Clamp(float((Offset.Size2D() - 2.5) / 17.5), 0.f, 1.f);
-  if (GripMaterial)
-  {
-    GripMaterial->SetVectorParameterValue(TEXT("Offset"),
-        FLinearColor(Direction.Y * Strength, -Direction.X * Strength, Strength, 1));
-  }
-  if (Strength <= 0)
-  {
-    return;
-  }
-
-  const float Speed = 160.f * Strength + 115.f * FMath::SmoothStep(0.72f, 1.f, Strength);
+void AIsdkSamplePawnClass::Walk(const FVector& Direction, float Speed, float DeltaSeconds)
+{
   FVector Step = Direction * Speed * FMath::Min(DeltaSeconds, 0.05f);
   const UCameraComponent* Camera = FindComponentByClass<UCameraComponent>();
   const FVector Eye = Camera ? Camera->GetComponentLocation() : GetPawnViewLocation();
-  FCollisionQueryParams Query(SCENE_QUERY_STAT(GripWalk), false, this);
-  FHitResult Floor;
-  while (GetWorld()->LineTraceSingleByChannel(Floor, Eye, Eye - FVector::UpVector * 300, ECC_Visibility, Query)
-         && Floor.bStartPenetrating && Cast<AAlchemyWall>(Floor.GetActor()))
+  FCollisionQueryParams Query(SCENE_QUERY_STAT(FistWalk), false, this);
+  // Step over small things on the floor.
+  for (TActorIterator<AInventoryItemActor> It(GetWorld()); It; ++It)
   {
-    Query.AddIgnoredActor(Floor.GetActor());
+    Query.AddIgnoredActor(*It);
+  }
+  FCollisionQueryParams GroundQuery = Query;
+  FHitResult Floor;
+  while (GetWorld()->LineTraceSingleByChannel(Floor, Eye, Eye - FVector::UpVector * 300, ECC_Visibility, GroundQuery)
+         && (Cast<AWallSpike>(Floor.GetActor()) || (Floor.bStartPenetrating && Cast<AAlchemyWall>(Floor.GetActor()))))
+  {
+    GroundQuery.AddIgnoredActor(Floor.GetActor());
   }
   if (!Floor.bBlockingHit)
   {
@@ -653,7 +724,7 @@ void AIsdkSamplePawnClass::UpdateLeftGrip(FVector WristWorld, float CurlDistance
   const FVector Next = Floor.ImpactPoint + Step;
   FHitResult Ground;
   if (GetWorld()->LineTraceSingleByChannel(Ground, Next + FVector::UpVector * 10,
-      Next - FVector::UpVector * 10, ECC_Visibility, Query) && Ground.ImpactNormal.Z > 0.7)
+      Next - FVector::UpVector * 10, ECC_Visibility, GroundQuery) && Ground.ImpactNormal.Z > 0.7)
   {
     Step.Z = Ground.ImpactPoint.Z - Floor.ImpactPoint.Z;
     AddActorWorldOffset(Step);
@@ -703,7 +774,12 @@ void AIsdkSamplePawnClass::UpdateAlchemyHands(const TArray<FVector>& Palms,
     return;
   }
   UInventoryItemDefinition* Circle = Inventory ? Inventory->GetActiveCircle() : nullptr;
-  if (Circle && Circle->SummonMode != ECircleSummonMode::SurfaceTouch)
+  if (!Circle)
+  {
+    bWallReady = false;  // The rings hold the powers; a bare clap does nothing.
+    return;
+  }
+  if (Circle->SummonMode == ECircleSummonMode::PalmThrust || Circle->SummonMode == ECircleSummonMode::PalmVolley)
   {
     UpdatePalmThrust(Circle);
     return;
@@ -730,16 +806,41 @@ void AIsdkSamplePawnClass::UpdateAlchemyHands(const TArray<FVector>& Palms,
       {
         continue;
       }
+      if (Circle->SummonMode == ECircleSummonMode::SurfaceBreak)
+      {
+        if (Cast<AFireSentry>(Hit.GetActor()))
+        {
+          continue;
+        }
+        AAlchemyBreak::Break(*this, Hit);
+        bWallReady = false;
+        return;
+      }
+      if (Circle->SummonMode == ECircleSummonMode::SurfaceSpike)
+      {
+        if (BaseWall || Cast<AFireSentry>(Hit.GetActor()))
+        {
+          continue;
+        }
+        if (!AWallSpike::CastFrom(*this, Hit, View, Camera ? Camera->GetForwardVector() : GetViewRotation().Vector()) &&
+            CircleFizzleSound)
+        {
+          // No enemy within reach along this surface.
+          UGameplayStatics::PlaySoundAtLocation(this, CircleFizzleSound, Hit.ImpactPoint);
+        }
+        bWallReady = false;
+        return;
+      }
       const FQuat Rotation = AAlchemyWall::PlacementRotation(Hit.ImpactNormal,
           Camera ? Camera->GetComponentQuat() : GetViewRotation().Quaternion());
-      if (Circle && !Inventory->HasIngredients(Circle->Cost))
+      if (!Inventory->HasIngredients(Circle->Cost))
       {
         PayFor(Circle, Hit.ImpactPoint);  // Plays the fizzle.
         bWallReady = false;
         return;
       }
-      FTransform Placement(Rotation, Hit.ImpactPoint, Circle ? Circle->SummonScale : FVector::OneVector);
-      if (!Circle || !Circle->SummonClass || Circle->SummonClass->IsChildOf(AAlchemyWall::StaticClass()))
+      FTransform Placement(Rotation, Hit.ImpactPoint, Circle->SummonScale);
+      if (!Circle->SummonClass || Circle->SummonClass->IsChildOf(AAlchemyWall::StaticClass()))
       {
         const FVector Torso = Body && Body->GetSkinnedAsset() ? Body->GetComponentLocation() : View;
         const FVector SafeBase = AAlchemyWall::ClearPlayer(Placement, View, Torso);
@@ -758,10 +859,7 @@ void AIsdkSamplePawnClass::UpdateAlchemyHands(const TArray<FVector>& Palms,
       }
       if (SpawnCircleSummon(Circle, Placement))
       {
-        if (Circle)
-        {
-          Inventory->ConsumeIngredients(Circle->Cost);
-        }
+        Inventory->ConsumeIngredients(Circle->Cost);
         bWallReady = false;
         return;
       }
@@ -772,9 +870,9 @@ void AIsdkSamplePawnClass::UpdateAlchemyHands(const TArray<FVector>& Palms,
 void AIsdkSamplePawnClass::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
   UIsdkConsoleParser::UnregisterListener(this);
-  if (IsValid(Sentry))
+  for (auto& Sentry : Sentries)
   {
-    Sentry->Destroy();
+    if (IsValid(Sentry)) Sentry->Destroy();
   }
   Super::EndPlay(EndPlayReason);
 }
@@ -805,6 +903,8 @@ constexpr float WristStoreReach = 15.0f;
 constexpr float PouchOpenDot = 0.70f;
 constexpr float PouchCloseDot = 0.45f;
 constexpr float PouchOpenDelay = 0.20f;
+constexpr int32 SulfurStock = 6;
+constexpr float SulfurRefillTime = 8.f;  // Seconds per new lump while below the stock.
 }
 
 bool AIsdkSamplePawnClass::IsHolding(int32 HandIndex) const
@@ -934,6 +1034,15 @@ void AIsdkSamplePawnClass::EndPinch(int32 HandIndex)
   }
   if (!Item || !Inventory)
   {
+    return;
+  }
+  // A fast release throws. Hands often leave the cameras mid-throw, so losing one counts
+  // too, but only at a speed that cannot be a tracking hiccup.
+  const FVector Toss = Hand.Throw.Release();
+  if (Item->GetItem() && Item->GetItem()->ItemType == EInventoryItemType::Ingredient &&
+      Toss.Size() >= FThrowTracker::MinSpeed * (Hand.bTracked ? 1. : 1.8))
+  {
+    Item->Throw(Toss);
     return;
   }
   // Wearing a circle wins over storing it, since the back of the hand sits next to the wrist.
@@ -1078,8 +1187,10 @@ void AIsdkSamplePawnClass::UpdateInventory(float DeltaSeconds)
         Hand.bPinching = false;
         EndPinch(HandIndex);
       }
+      Hand.Throw = {};
       continue;
     }
+    Hand.Throw.Add(Hand.Pinch - GetActorLocation(), DeltaSeconds);
     if (!Hand.bPinching && Hand.PinchGap <= PinchStartGap)
     {
       Hand.bPinching = true;
@@ -1111,26 +1222,41 @@ void AIsdkSamplePawnClass::UpdateInventory(float DeltaSeconds)
     }
   }
 
+  RefillSulfur(DeltaSeconds);
   UpdateCircleMark();
   ClapQuiet = IsInventoryBusy() ? 0.5f : FMath::Max(0.f, ClapQuiet - DeltaSeconds);
 }
 
 void AIsdkSamplePawnClass::LoadStarterInventory()
 {
-  const auto Add = [this](const TCHAR* Name, int32 Count = 1)
+  for (const TCHAR* Name : {TEXT("RingCreate"), TEXT("RingDestroy"), TEXT("RingAttack")})
   {
     const FString Path = FString::Printf(TEXT("/Game/Inventory/DA_%s.DA_%s"), Name, Name);
-    if (auto* Item = LoadObject<UInventoryItemDefinition>(nullptr, *Path))
+    auto* Ring = LoadObject<UInventoryItemDefinition>(nullptr, *Path);
+    if (Ring && !Inventory->GetActiveCircle())
     {
-      Inventory->TryAdd(Item, Count);
+      Inventory->EquipCircle(Ring);  // Start with the first ring worn, so clapping works at once.
     }
-  };
-  Add(TEXT("Stone"), 25);
-  Add(TEXT("Sulfur"), 3);
-  Add(TEXT("Platform"));
-  Add(TEXT("Pillar"));
-  Add(TEXT("Fire"));
-  Add(TEXT("Volley"));
+    else
+    {
+      Inventory->TryAdd(Ring);
+    }
+  }
+  Sulfur = LoadObject<UInventoryItemDefinition>(nullptr, TEXT("/Game/Inventory/DA_Sulfur.DA_Sulfur"));
+  Inventory->TryAdd(Sulfur, SulfurStock);
+}
+
+void AIsdkSamplePawnClass::RefillSulfur(float DeltaSeconds)
+{
+  if (!Sulfur || Inventory->CountOf(Sulfur) >= SulfurStock)
+  {
+    SulfurWait = SulfurRefillTime;
+  }
+  else if ((SulfurWait -= DeltaSeconds) <= 0.f)
+  {
+    SulfurWait = SulfurRefillTime;
+    Inventory->TryAdd(Sulfur);
+  }
 }
 
 FVector AIsdkSamplePawnClass::GetHandBack(float Lift) const

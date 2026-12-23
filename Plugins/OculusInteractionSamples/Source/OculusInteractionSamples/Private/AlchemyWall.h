@@ -19,6 +19,9 @@ class AAlchemyWall : public AActor
   virtual void Tick(float DeltaSeconds) override;
   bool IsFullyRaised() const { return Age >= GrowthDuration; }
   void Shatter(const FHitResult& Hit);
+  static AActor* CreateDebris(UWorld& World, FVector Impact);
+  static void ThrowFragment(AActor& Debris, const FHitResult& Hit, FQuat Rotation,
+                            FVector Position, FVector Cell, bool bHeavy);
   void MarkPlatform() { bPlatform = true; }
   bool IsPlatform() const { return bPlatform; }
 
