@@ -14,6 +14,8 @@ class AAlchemyBreak : public AActor
   AAlchemyBreak();
   // Shatters player-made stone. Anything else is scenery and only gets the effect for now.
   static AAlchemyBreak* Break(AActor& Caster, const FHitResult& Hit, FVector Punch = FVector::ZeroVector);
+  static bool WallSlam(AActor& Victim, const FHitResult& Hit, float Force, class USkinnedMeshComponent& Pose);
+  virtual void EndPlay(const EEndPlayReason::Type Reason) override;
   virtual void Tick(float DeltaSeconds) override;
 
  private:
@@ -22,6 +24,18 @@ class AAlchemyBreak : public AActor
   void Impact(FVector Point, FVector Direction, bool bEnemy);
   float Strength = 0.f;
   bool bPunched = false;
+  bool bWallSlam = false;
+  void InstallDent(const FHitResult& Hit, USkinnedMeshComponent& Pose);
+  void RestoreWall();
+  UPROPERTY()
+  TObjectPtr<UStaticMesh> DentMesh;
+  UPROPERTY()
+  TObjectPtr<UMaterialInterface> DentMaterial;
+  UPROPERTY()
+  TObjectPtr<UMaterialInstanceDynamic> DentFX;
+  TArray<TWeakObjectPtr<UStaticMeshComponent>> Originals;
+  UPROPERTY()
+  TArray<TObjectPtr<UStaticMeshComponent>> Skins;
   float HitStop = 0.f;
   TWeakObjectPtr<class AAlchemyWall> HeldWall;
   FVector HeldLaunch = FVector::ZeroVector;

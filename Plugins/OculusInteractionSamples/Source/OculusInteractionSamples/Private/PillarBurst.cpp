@@ -84,6 +84,27 @@ void APillarBurst::Impact(FVector Point, FVector Direction, float Strength, bool
   SetLifeSpan(.7f);
 }
 
+void APillarBurst::WallSlam(float Strength)
+{
+  Dust.Init(*this,Plane,Haze,8);
+  const FVector Out = GetActorUpVector();
+  for (int32 I=0; I<8; ++I)
+  {
+    const FVector Ray = GetActorForwardVector().RotateAngleAxis(45.*I,Out);
+    FSoftPuffs::FPuff Puff;
+    Puff.Location = GetActorLocation()+Ray*22.+Out*12.;
+    Puff.Velocity = Ray*FMath::FRandRange(105.,175.) + Out*(80.+Strength*65.) + FVector::UpVector*32.;
+    Puff.Life = FMath::FRandRange(.65f,1.1f);
+    Puff.StartSize = 32.f;
+    Puff.EndSize = 115.f+Strength*55.f;
+    Puff.Opacity = .64f;
+    Dust.Emit(Puff,FLinearColor(.28f,.24f,.19f));
+  }
+  if (Crunch)
+    UGameplayStatics::PlaySoundAtLocation(this,Crunch,GetActorLocation()+Out*12.,FRotator::ZeroRotator,
+        .85f+.15f*Strength,.82f-.16f*Strength,0.f,Attenuation);
+}
+
 void APillarBurst::Tick(float DeltaSeconds)
 {
   Super::Tick(DeltaSeconds);

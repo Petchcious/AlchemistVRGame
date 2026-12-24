@@ -2,15 +2,26 @@
 #include "AlchemyBreak.h"
 #include "AlchemyWall.h"
 #include "Camera/CameraComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Components/PointLightComponent.h"
+#include "Components/DirectionalLightComponent.h"
+#include "AssetCompilingManager.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Kismet/KismetRenderingLibrary.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "GameFramework/WorldSettings.h"
 #include "EngineUtils.h"
 #include "FireSentry.h"
 #include "IsdkSamplePawnClass.h"
 #include "Misc/AutomationTest.h"
 #include "PillarBurst.h"
+#include "VRMannequin.h"
+#include "Materials/MaterialInstanceDynamic.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWallPunchTest,"Alchemy.Combat.WallPunch",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -87,6 +98,12 @@ bool FWallPunchTest::RunTest(const FString&)
     TestTrue(TEXT("Off-axis sentry launched"),Target->IsDefeated());
     if (auto* Body = Target->FindComponentByClass<USkeletalMeshComponent>())
     {
+      const float Pause = Target->StoneStop;
+      TestTrue(TEXT("Victim pause scales with speed"),Speed>200. ? Pause>.09f : Pause>=.065f && Pause<.08f);
+      Target->Tick(Pause-.005f);
+      TestFalse(TEXT("Flinch before physics"),Body->IsVisible());
+      Target->Tick(.01f);
+      TestTrue(TEXT("Body released after hold"),Body->IsVisible());
       const FVector V = Body->GetPhysicsLinearVelocity(TEXT("pelvis"));
       TestTrue(TEXT("Forward and upward"),V.Z>250. && V.Y*Side>300.);
       TestTrue(TEXT("Punch speed drives launch speed"),V.Size2D()>PreviousSpeed+350.);
@@ -99,6 +116,138 @@ bool FWallPunchTest::RunTest(const FString&)
     GEngine->DestroyWorldContext(World);
     World->DestroyWorld(false);
   }
+  return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStoneSlamTest,"Alchemy.Combat.StoneSlam",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStoneSlamTest::RunTest(const FString&)
+{
+  UWorld::InitializationValues Init;
+  Init.CreatePhysicsScene(true).ShouldSimulatePhysics(true).EnableTraceCollision(true)
+      .CreateNavigation(false).CreateAISystem(false);
+  UWorld* World = UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,
+      ERHIFeatureLevel::Num,&Init);
+  GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+  World->InitializeActorsForPlay(FURL());
+  World->BeginPlay();
+  World->GetWorldSettings()->NotifyBeginPlay();
+  auto AddBox = [&](FVector Position,FVector Scale)
+  {
+    auto* Actor = World->SpawnActor<AActor>();
+    auto* Box = NewObject<UStaticMeshComponent>(Actor);
+    Actor->SetRootComponent(Box);
+    Box->SetStaticMesh(LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Cube.Cube")));
+    Box->SetCollisionProfileName(TEXT("BlockAll"));
+    Box->SetWorldTransform(FTransform(FQuat::Identity,Position,Scale));
+    Box->RegisterComponent();
+  };
+  AddBox(FVector(0,0,-50),FVector(32,32,1));
+  auto* Tunnel = World->SpawnActor<AActor>();
+  auto* Panel = NewObject<UStaticMeshComponent>(Tunnel);
+  Tunnel->SetRootComponent(Panel);
+  Panel->SetStaticMesh(LoadObject<UStaticMesh>(nullptr,TEXT("/Game/FMATunnel/SM_FT_Wall.SM_FT_Wall")));
+  Panel->SetCollisionProfileName(TEXT("BlockAll"));
+  Panel->SetWorldTransform(FTransform(FRotator(0,-90,0),FVector(-100,400,0)));
+  Panel->RegisterComponent();
+  auto* Victim = World->SpawnActor<AFireSentry>(FVector(0,0,135),FRotator(0,180,0));
+  Victim->KnockAway(FVector(2100,0,0),AFireSentry::ELaunch::Punch);
+  USceneCaptureComponent2D* Inspect = nullptr;
+  if (FParse::Param(FCommandLine::Get(),TEXT("SlamCapture")) && FApp::CanEverRender())
+  {
+    auto* Relief = LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/FMATunnel/M_FT_WallDent.M_FT_WallDent"));
+    if (Relief) Relief->EnsureIsComplete();
+    FAssetCompilingManager::Get().FinishAllCompilation();
+    auto* Sun = NewObject<UDirectionalLightComponent>(Tunnel);
+    Sun->SetWorldRotation(FRotator(-32,28,0));
+    Sun->SetIntensity(2.f);
+    Sun->SetCastShadows(false);
+    Sun->RegisterComponent();
+    auto* Light = NewObject<UPointLightComponent>(Tunnel);
+    Light->SetWorldLocation(FVector(100,-160,315));
+    Light->SetIntensity(18000.f);
+    Light->SetAttenuationRadius(750.f);
+    Light->RegisterComponent();
+    Inspect = NewObject<USceneCaptureComponent2D>(Tunnel);
+    Inspect->bCaptureEveryFrame = false;
+    Inspect->bCaptureOnMovement = false;
+    Inspect->CaptureSource = SCS_FinalColorLDR;
+    Inspect->FOVAngle = 58.f;
+    Inspect->TextureTarget = UKismetRenderingLibrary::CreateRenderTarget2D(World,960,720,RTF_RGBA8);
+    Inspect->RegisterComponent();
+  }
+  // Unreal schedules each tick function once per engine frame.
+  ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this,World,Victim,Panel,Inspect,Frame=0,PinHeight=0.]() mutable
+  {
+    World->Tick(LEVELTICK_All,.015f);
+    ++Frame;
+    if (Frame==4) TestFalse(TEXT("No marks at initial contact"),bool(TActorIterator<AAlchemyBreak>(World)));
+    if (Frame<40) return false;
+    auto* Body = Victim->FindComponentByClass<USkeletalMeshComponent>();
+    auto* Pose = Victim->FindComponentByClass<UVRMannequin>();
+    if (Inspect && (Frame==58 || Frame==105))
+    {
+      const FVector Eye(42,-115,PinHeight+28.);
+      Inspect->SetWorldLocationAndRotation(Eye,(FVector(300,0,PinHeight)-Eye).Rotation());
+      World->SendAllEndOfFrameUpdates();
+      Inspect->CaptureScene();
+      UKismetRenderingLibrary::ExportRenderTarget(World,Inspect->TextureTarget,FPaths::ProjectSavedDir(),
+          FString::Printf(TEXT("Slam%d.png"),Frame));
+    }
+    if (Frame==55)
+      TestTrue(TEXT("Pose held at wall"),FMath::Abs(Pose->GetBoneLocation(TEXT("pelvis")).Z-PinHeight)<1.);
+    if (Frame==115)
+    {
+      TestTrue(TEXT("Released into physics"),Body->IsVisible() && Body->IsSimulatingPhysics(TEXT("pelvis")));
+      TestTrue(TEXT("Falls under gravity"),Body->GetBoneLocation(TEXT("pelvis")).Z<PinHeight-30.);
+      for (TActorIterator<AAlchemyBreak> It(World); It; ++It) It->Destroy();
+      TestTrue(TEXT("Panel restored"),Panel->IsVisible());
+      World->EndPlay(EEndPlayReason::Quit);
+      GEngine->DestroyWorldContext(World);
+      World->DestroyWorld(false);
+      return true;
+    }
+    if (Frame!=40) return false;
+    PinHeight = Pose->GetBoneLocation(TEXT("pelvis")).Z;
+    const FVector Torso = (Pose->GetBoneLocation(TEXT("pelvis"))+Pose->GetBoneLocation(TEXT("spine_03")))*.5;
+    AddInfo(FString::Printf(TEXT("Pinned torso %s head %s"),*Torso.ToString(),
+        *Pose->GetBoneLocation(TEXT("head")).ToString()));
+    TestTrue(TEXT("Torso inset into contact plane"),FMath::Abs(Torso.X-300.)<10.);
+    TestTrue(TEXT("Head clears the recessed surface"),Pose->GetBoneLocation(TEXT("head")).X<312.);
+    TestTrue(TEXT("Held pose visible"),Pose->IsVisible() && !Body->IsVisible());
+    TestTrue(TEXT("Original hidden but solid"),!Panel->IsVisible() && Panel->IsQueryCollisionEnabled());
+    bool bDeformed = false;
+    int32 Scars=0, Dust=0, Chips=0;
+    for (TActorIterator<AAlchemyBreak> It(World); It; ++It)
+    {
+      ++Scars;
+      TInlineComponentArray<UStaticMeshComponent*> Parts(*It);
+      for (auto* Mesh : Parts)
+      {
+        if (!Mesh->GetStaticMesh() || Mesh->GetStaticMesh()->GetFName()!=TEXT("SM_FT_WallDent")) continue;
+        auto* Mat = Cast<UMaterialInstanceDynamic>(Mesh->GetMaterial(0));
+        bDeformed = Mat && Mat->K2_GetScalarParameterValue(TEXT("DentDepth"))>20.f &&
+            !Mesh->IsCollisionEnabled();
+      }
+      TestTrue(TEXT("Scar on actual wall face"),FMath::Abs(It->GetActorLocation().X-300.)<5.);
+      TestTrue(TEXT("Cracks face the incoming body"),It->GetActorUpVector().X<-.95);
+      auto* Lines = It->FindComponentByClass<UInstancedStaticMeshComponent>();
+      TestTrue(TEXT("Branching cracks"),Lines && Lines->GetInstanceCount()==55);
+    }
+    for (TActorIterator<APillarBurst> It(World); It; ++It) Dust+=It->CountDust();
+    for (TActorIterator<AActor> It(World); It; ++It)
+    {
+      TInlineComponentArray<UStaticMeshComponent*> Meshes(*It);
+      for (auto* Mesh : Meshes)
+        if (Mesh->GetCollisionEnabled()==ECollisionEnabled::PhysicsOnly) ++Chips;
+    }
+    TestEqual(TEXT("One slam despite multiple bones"),Scars,1);
+    TestEqual(TEXT("Wall dust"),Dust,8);
+    TestEqual(TEXT("Loose stone chips"),Chips,14);
+    TestTrue(TEXT("Recess material and mesh"),bDeformed);
+    return false;
+  }));
   return true;
 }
 #endif

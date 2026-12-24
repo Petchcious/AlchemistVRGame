@@ -21,7 +21,7 @@ class AFireSentry : public AActor
   bool IsAirborne() const { return AirTime > 0.f; }
   void BraceForWave(float Seconds) { BraceTime = Seconds; }
   bool PopUp();
-  enum class ELaunch { Fire, Wall, Floor, Punch };
+  enum class ELaunch { Fire, Wall, Floor, Punch, Drop };
   void KnockAway(FVector Direction, ELaunch Mode = ELaunch::Fire);
   void Ignite(UMaterialInterface* Fire);
   void PulseFirelight(FVector Contact, bool bIce, bool bFinal);
@@ -30,6 +30,21 @@ class AFireSentry : public AActor
   virtual void Tick(float DeltaSeconds) override;
 
  private:
+  friend class FWallPunchTest;
+  float StoneStop = 0.f;
+  float SlamWindow = 0.f;
+  TOptional<FHitResult> WallContact;
+  FVector PinStart = FVector::ZeroVector;
+  FVector PinNormal = FVector::ZeroVector;
+  float PinTime = 0.f;
+  double PinInset = 0.;
+  void PinToWall(const FHitResult& Hit);
+  void UpdatePin(float Dt);
+  FVector StoneVelocity = FVector::ZeroVector;
+  FVector FindSlamDirection(FVector Forward, double Speed) const;
+  UFUNCTION()
+  void OnStoneCollision(UPrimitiveComponent* Body, AActor* Other, UPrimitiveComponent* Surface,
+                        FVector Impulse, const FHitResult& Hit);
   void Sizzle(class USceneComponent* Parent, FName Bone, float Seconds);
   UPROPERTY()
   TObjectPtr<class USoundBase> SizzleSound;

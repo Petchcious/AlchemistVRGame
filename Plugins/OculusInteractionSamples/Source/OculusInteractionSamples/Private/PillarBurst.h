@@ -12,6 +12,7 @@ class APillarBurst : public AActor
   GENERATED_BODY()
  public:
   APillarBurst();
+  void WallSlam(float Strength);
   void Impact(FVector Point, FVector Direction, float Strength, bool bEnemy);
   void Emit(FVector Foot, float HalfWidth, int32 Beat, bool bFinal);
   virtual void Tick(float DeltaSeconds) override;

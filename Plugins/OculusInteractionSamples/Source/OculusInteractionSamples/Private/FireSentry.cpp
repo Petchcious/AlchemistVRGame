@@ -1,4 +1,5 @@
 #include "FireSentry.h"
+#include "AlchemyBreak.h"
 #include "Components/AudioComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Kismet/GameplayStatics.h"
@@ -120,14 +121,28 @@ void AFireSentry::LaunchRagdoll(FVector Direction, ELaunch Mode)
       Body->SetBodyTransform(Manny->GetBoneTransform(I), ETeleportType::TeleportPhysics);
     }
   }
+  if (Mode==ELaunch::Drop)
+  {
+    Ragdoll->SetAllPhysicsAngularVelocityInRadians(FVector::ZeroVector);
+    Ragdoll->SetAllPhysicsLinearVelocity(Direction*72.-FVector::UpVector*115.);
+    Ragdoll->AddImpulse(Direction*120.,TEXT("spine_03"),true);
+    Ragdoll->WakeAllRigidBodies();
+    return;
+  }
   const FVector Away = Direction.GetSafeNormal2D(UE_SMALL_NUMBER, -GetActorForwardVector());
   if (Mode == ELaunch::Punch)
   {
     // Transfer momentum to the entire body, then drive the chest ahead of the hips.
     const double Force = FMath::Clamp((Direction.Size()-1250.)/950.,0.,1.);
     const double UpSpeed = FMath::Clamp(380.+Force*210.+Direction.Z*.24,180.,840.);
-    Ragdoll->SetAllPhysicsLinearVelocity(Away*(870.+Force*620.) + FVector::UpVector*UpSpeed);
-    Ragdoll->AddImpulse(Away*(325.+Force*255.)+FVector::UpVector*85.,TEXT("spine_03"),true);
+    const double Speed = 870.+Force*620.;
+    const FVector Path = FindSlamDirection(Away,Speed);
+    SlamWindow = 1.25f;
+    Ragdoll->OnComponentHit.AddUniqueDynamic(this,&AFireSentry::OnStoneCollision);
+    Ragdoll->SetAllBodiesNotifyRigidBodyCollision(true);
+    Ragdoll->SetAllUseCCD(true);
+    Ragdoll->SetAllPhysicsLinearVelocity(Path*Speed + FVector::UpVector*UpSpeed);
+    Ragdoll->AddImpulse(Path*(325.+Force*255.)+FVector::UpVector*85.,TEXT("spine_03"),true);
     Ragdoll->WakeAllRigidBodies();
     return;
   }
@@ -140,10 +155,104 @@ void AFireSentry::LaunchRagdoll(FVector Direction, ELaunch Mode)
   if (Mode == ELaunch::Fire) Sizzle(Ragdoll, TEXT("pelvis"), 3.6f);
 }
 
+FVector AFireSentry::FindSlamDirection(FVector Forward, double Speed) const
+{
+  // Prefer the original trajectory. Only bias a clear lane toward a nearby side wall.
+  FCollisionQueryParams Query(SCENE_QUERY_STAT(StoneSlam),false,this);
+  Query.AddIgnoredActor(GetOwner());
+  const FVector Start = GetActorLocation();
+  double Best = FMath::Min(1250.,Speed*.88);
+  FVector Path = Forward;
+  for (double Angle : {0.,24.,-24.})
+  {
+    const FVector Ray = Forward.RotateAngleAxis(Angle,FVector::UpVector);
+    FHitResult Hit;
+    if (!GetWorld()->SweepSingleByChannel(Hit,Start,Start+Ray*Best,FQuat::Identity,
+        ECC_Visibility,FCollisionShape::MakeSphere(22.f),Query)) continue;
+    if (Angle==0.) return Forward;
+    if (!Hit.GetComponent() || Hit.GetComponent()->GetCollisionObjectType()!=ECC_WorldStatic ||
+        FMath::Abs(Hit.ImpactNormal.Z)>.35 || Hit.bStartPenetrating) continue;
+    Best = Hit.Distance;
+    Path = Ray;
+  }
+  return Path;
+}
+
+void AFireSentry::OnStoneCollision(UPrimitiveComponent* Body, AActor* Other, UPrimitiveComponent* Surface,
+                                    FVector Impulse, const FHitResult& Hit)
+{
+  if (SlamWindow<=0.f || Body!=Ragdoll || !IsValid(Surface) || Other==this ||
+      Surface->GetCollisionObjectType()!=ECC_WorldStatic || FMath::Abs(Hit.ImpactNormal.Z)>.35 ||
+      Impulse.IsNearlyZero()) return;
+  // Several bones can hit the same wall in one physics step. Spend the effect once.
+  SlamWindow = 0.f;
+  // Swap to the captured pose after Chaos has finished dispatching contact events.
+  WallContact = Hit;
+  WallContact->Component = Surface;
+}
+
+void AFireSentry::PinToWall(const FHitResult& Hit)
+{
+  const float Force = FMath::SmoothStep(1250.f,2200.f,float(StoneVelocity.Size()));
+  Manny->SetWorldTransform(Ragdoll->GetComponentTransform());
+  Manny->CopyPoseFromSkeletalComponent(Ragdoll);
+  Manny->RefreshBoneTransforms();
+  PinNormal = Hit.ImpactNormal;
+  const FVector Chest = Manny->GetBoneLocation(TEXT("spine_03"));
+  const FVector Hip = Manny->GetBoneLocation(TEXT("pelvis"));
+  const FVector Pivot = (Chest+Hip)*.5;
+  // Roll the captured body toward the contact plane around its torso. Preserve joint angles.
+  const FVector Spine = (Manny->GetBoneLocation(TEXT("head"))-Hip).GetSafeNormal();
+  const FVector Tangent = FVector::VectorPlaneProject(Spine,PinNormal);
+  if (Tangent.SizeSquared()>.25)
+  {
+    const FQuat Align = FQuat::FindBetweenNormals(Spine,Tangent.GetSafeNormal());
+    const FQuat Turn = FQuat::Slerp(FQuat::Identity,Align,FMath::Min(.9,.48/FMath::Max(.001,Align.GetAngle())));
+    Manny->SetWorldLocationAndRotation(Pivot+Turn.RotateVector(Manny->GetComponentLocation()-Pivot),
+        Turn*Manny->GetComponentQuat());
+  }
+  PinStart = Manny->GetComponentLocation();
+  const double Gap = FVector::DotProduct(Pivot-Hit.ImpactPoint,PinNormal);
+  // Keep arms and legs in the impact pose rather than switching to a canned standing pose.
+  const bool Recessed = AAlchemyBreak::WallSlam(*this,Hit,Force,*Manny);
+  const double HeadGap = FVector::DotProduct(Manny->GetBoneLocation(TEXT("head"))-Hit.ImpactPoint,PinNormal);
+  const double MaxSink = FMath::Min(Recessed ? 48. : 24.,HeadGap+(Recessed ? 8. : -9.));
+  PinInset = FMath::Clamp(Gap-(Recessed ? 5. : 13.),0.,FMath::Max(0.,MaxSink));
+  MotionTime = 0.f;
+  PinTime = .78f+.15f*Force;
+  Ragdoll->SetVisibility(false);
+  Ragdoll->SetAllBodiesSimulatePhysics(false);
+  Ragdoll->SetSimulatePhysics(false);
+  Ragdoll->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+  Ragdoll->SetComponentTickEnabled(false);
+  Manny->SetVisibility(true);
+}
+
+void AFireSentry::UpdatePin(float Dt)
+{
+  PinTime = FMath::Max(0.f,PinTime-Dt);
+  const double Press = FMath::SmoothStep(0.f,.085f,MotionTime);
+  const double Slip = 1.-FMath::SmoothStep(0.f,.22f,PinTime);
+  const double Out = FMath::Lerp(-PinInset*Press,16.,Slip);
+  Manny->SetWorldLocation(PinStart+PinNormal*Out-FVector::UpVector*(Slip*11.));
+  if (PinTime<=0.f)
+  {
+    Manny->RefreshBoneTransforms();
+    LaunchRagdoll(PinNormal,ELaunch::Drop);
+  }
+}
+
 void AFireSentry::KnockAway(FVector Direction, ELaunch Mode)
 {
   if (bDefeated) return;
   RegisterSnap(true);
+  if (Mode==ELaunch::Punch)
+  {
+    StoneVelocity = Direction;
+    StoneStop = .065f+.04f*FMath::SmoothStep(1250.f,2200.f,float(Direction.Size()));
+    Manny->UpdateSentry(MotionTime,1.f,false,false);
+    return;
+  }
   LaunchRagdoll(Direction, Mode);
 }
 
@@ -248,7 +357,35 @@ void AFireSentry::Tick(float DeltaSeconds)
     Firelight->SetIntensity(LightPeak * FMath::SmoothStep(0.f, bDefeated ? .62f : .38f, LightTime));
     Firelight->SetVisibility(LightTime > 0.f);
   }
-  if (bDefeated) return;
+  if (bDefeated)
+  {
+    if (StoneStop>0.f)
+    {
+      StoneStop = FMath::Max(0.f,StoneStop-DeltaSeconds);
+      if (StoneStop<=0.f) LaunchRagdoll(StoneVelocity,ELaunch::Punch);
+    }
+    else if (PinTime>0.f)
+    {
+      MotionTime += DeltaSeconds;
+      UpdatePin(DeltaSeconds);
+    }
+    else if (Ragdoll->OnComponentHit.IsAlreadyBound(this,&AFireSentry::OnStoneCollision))
+    {
+      SlamWindow = FMath::Max(0.f,SlamWindow-DeltaSeconds);
+      if (SlamWindow<=0.f)
+      {
+        Ragdoll->OnComponentHit.RemoveDynamic(this,&AFireSentry::OnStoneCollision);
+        Ragdoll->SetAllBodiesNotifyRigidBodyCollision(false);
+        Ragdoll->SetAllUseCCD(false);
+        if (WallContact.IsSet())
+        {
+          if (WallContact->GetComponent()) PinToWall(WallContact.GetValue());
+          WallContact.Reset();
+        }
+      }
+    }
+    return;
+  }
   MotionTime += DeltaSeconds;
   BurnTime = FMath::Max(0.f, BurnTime - DeltaSeconds);
   if (IsAirborne())

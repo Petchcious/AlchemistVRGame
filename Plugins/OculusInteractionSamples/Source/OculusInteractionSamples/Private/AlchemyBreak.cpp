@@ -6,8 +6,12 @@
 #include "IsdkSamplePawnClass.h"
 #include "WallSpike.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Engine/StaticMeshActor.h"
+#include "EngineUtils.h"
+#include "Components/SkinnedMeshComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Sound/SoundAttenuation.h"
@@ -32,6 +36,10 @@ AAlchemyBreak::AAlchemyBreak()
   static ConstructorHelpers::FObjectFinder<USoundBase> Stone(TEXT("/Game/Gloves/S_WallRise.S_WallRise"));
   static ConstructorHelpers::FObjectFinder<USoundAttenuation> Near(TEXT("/Game/Gloves/ATT_WallRise.ATT_WallRise"));
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> Rock(TEXT("/Game/Gloves/M_AlchemyStone.M_AlchemyStone"));
+  static ConstructorHelpers::FObjectFinder<UStaticMesh> Dense(TEXT("/Game/FMATunnel/SM_FT_WallDent.SM_FT_WallDent"));
+  static ConstructorHelpers::FObjectFinder<UMaterialInterface> Relief(TEXT("/Game/FMATunnel/M_FT_WallDent.M_FT_WallDent"));
+  DentMesh = Dense.Object;
+  DentMaterial = Relief.Object;
   StoneMaterial = Rock.Object;
   CrackMesh = Cube.Object;
   CrackBase = Plain.Object;
@@ -106,6 +114,147 @@ AAlchemyBreak* AAlchemyBreak::Break(AActor& Caster, const FHitResult& Hit, FVect
     }
   }
   return Effect;
+}
+
+void AAlchemyBreak::RestoreWall()
+{
+  for (auto& Original : Originals)
+    if (Original.IsValid()) Original->SetVisibility(true);
+  Originals.Reset();
+  for (auto& Skin : Skins)
+    if (IsValid(Skin.Get())) Skin->DestroyComponent();
+  Skins.Reset();
+  DentFX = nullptr;
+}
+
+void AAlchemyBreak::EndPlay(const EEndPlayReason::Type Reason)
+{
+  RestoreWall();
+  Super::EndPlay(Reason);
+}
+
+void AAlchemyBreak::InstallDent(const FHitResult& Hit, USkinnedMeshComponent& Pose)
+{
+  auto* Source = Cast<UStaticMeshComponent>(Hit.GetComponent());
+  if (!DentMesh || !DentMaterial || !Source || !Source->GetStaticMesh() ||
+      Source->GetStaticMesh()->GetFName()!=TEXT("SM_FT_Wall")) return;
+  const FVector N = Hit.ImpactNormal;
+  const FVector Hip = Pose.GetBoneLocation(TEXT("pelvis"));
+  const FVector Chest = Pose.GetBoneLocation(TEXT("spine_03"));
+  const FVector Center = FVector::PointPlaneProject((Chest+Hip)*.5,Hit.ImpactPoint,N);
+  DentFX = UMaterialInstanceDynamic::Create(DentMaterial,this);
+  DentFX->SetVectorParameterValue(TEXT("DentCenter"),FLinearColor(Center));
+  DentFX->SetVectorParameterValue(TEXT("DentOutward"),FLinearColor(N));
+  struct FJoint { const TCHAR* Param; const TCHAR* Bone; };
+  for (auto Joint : {
+      FJoint{TEXT("DentHip"),TEXT("pelvis")}, FJoint{TEXT("DentChest"),TEXT("spine_03")},
+      FJoint{TEXT("DentHeadPos"),TEXT("head")}, FJoint{TEXT("DentElbowL"),TEXT("lowerarm_l")},
+      FJoint{TEXT("DentElbowR"),TEXT("lowerarm_r")}, FJoint{TEXT("DentFistL"),TEXT("hand_l")},
+      FJoint{TEXT("DentFistR"),TEXT("hand_r")}, FJoint{TEXT("DentKneeL"),TEXT("calf_l")},
+      FJoint{TEXT("DentKneeR"),TEXT("calf_r")}, FJoint{TEXT("DentFootL"),TEXT("foot_l")},
+      FJoint{TEXT("DentFootR"),TEXT("foot_r")}})
+  {
+    const FVector Offset = FVector::VectorPlaneProject(Pose.GetBoneLocation(Joint.Bone)-Center,N);
+    DentFX->SetVectorParameterValue(Joint.Param,FLinearColor(Offset));
+  }
+  TArray<UStaticMeshComponent*> Sections{Source};
+  // Match both halves of an imprint that crosses a modular seam.
+  for (TActorIterator<AStaticMeshActor> It(GetWorld()); It; ++It)
+  {
+    auto* Part = It->GetStaticMeshComponent();
+    if (Part && Part!=Source && Part->GetStaticMesh()==Source->GetStaticMesh() &&
+        Part->Bounds.GetBox().ComputeSquaredDistanceToPoint(Center)<FMath::Square(156.))
+      Sections.Add(Part);
+  }
+  for (TActorIterator<AAlchemyBreak> It(GetWorld()); It; ++It)
+  {
+    if (*It==this) continue;
+    for (auto* Part : Sections)
+      if (It->Originals.Contains(Part)) { It->RestoreWall(); break; }
+  }
+  for (auto* Part : Sections)
+  {
+    if (!Part->IsVisible()) continue;
+    auto* Skin = NewObject<UStaticMeshComponent>(this);
+    Skin->SetStaticMesh(DentMesh);
+    Skin->SetMaterial(0,DentFX);
+    Skin->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Skin->SetGenerateOverlapEvents(false);
+    Skin->SetCanEverAffectNavigation(false);
+    Skin->SetWorldTransform(Part->GetComponentTransform());
+    Skin->SetBoundsScale(1.15f);
+    Skin->RegisterComponent();
+    Part->SetVisibility(false);
+    Originals.Add(Part);
+    Skins.Add(Skin);
+  }
+  if (Skins.IsEmpty()) DentFX = nullptr;
+}
+
+bool AAlchemyBreak::WallSlam(AActor& Victim, const FHitResult& Hit, float Force, USkinnedMeshComponent& Pose)
+{
+  UWorld& World = *Victim.GetWorld();
+  const FVector Normal = Hit.ImpactNormal;
+  const FRotator Facing = FRotationMatrix::MakeFromZ(Normal).Rotator();
+  auto* Scar = World.SpawnActor<AAlchemyBreak>(Hit.ImpactPoint+Normal*.7,Facing);
+  if (!Scar) return false;
+  Scar->Strength = Force;
+  Scar->InstallDent(Hit,Pose);
+  Scar->bWallSlam = true;
+  Scar->SetLifeSpan(MarkTime);
+  Scar->Flash->SetVisibility(false);
+  Scar->Cracks->SetRelativeScale3D(FVector(.15));
+  // Build one instanced fan of tapering fissures in the contact plane.
+  auto* Lines = NewObject<UInstancedStaticMeshComponent>(Scar);
+  Lines->SetupAttachment(Scar->Cracks);
+  Lines->SetStaticMesh(Scar->CrackMesh);
+  Lines->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+  Lines->SetCastShadow(false);
+  auto* Dark = UMaterialInstanceDynamic::Create(Scar->CrackBase,Scar);
+  Dark->SetVectorParameterValue(TEXT("Color"),FLinearColor(.003f,.002f,.002f));
+  Lines->SetMaterial(0,Dark);
+  auto Segment = [Lines](FVector From, double Angle, double Length, double Width)
+  {
+    const FRotator Turn(0,Angle,0);
+    const FVector To = From+Turn.Vector()*Length;
+    Lines->AddInstance(FTransform(Turn,(From+To)*.5,FVector((Length+Width)*.01,Width*.01,.006)));
+    return To;
+  };
+  for (int32 Ray=0; Ray<11; ++Ray)
+  {
+    double Angle = Ray*360./11.+FMath::FRandRange(-9.,9.);
+    FVector From = Scar->DentFX ? FRotator(0,Angle,0).Vector()*38. : FVector::ZeroVector;
+    const double Radius = (70.+Force*50.)*FMath::FRandRange(.68,1.1);
+    for (int32 I=0; I<4; ++I)
+    {
+      From = Segment(From,Angle,Radius*(.34-I*.06),4.2-I*1.14);
+      if (I==1) Segment(From,Angle+(Ray%2 ? 48. : -48.),Radius*.24,1.35);
+      Angle += FMath::FRandRange(-34.,34.);
+    }
+  }
+  Lines->RegisterComponent();
+  if (auto* Dust = World.SpawnActor<APillarBurst>(Hit.ImpactPoint,Facing))
+    Dust->WallSlam(Force);
+  if (auto* Debris = AAlchemyWall::CreateDebris(World,Hit.ImpactPoint))
+  {
+    for (int32 I=0; I<14; ++I)
+    {
+      const FVector Edge = FRotator(0,I*360./14.,0).Vector()*FMath::FRandRange(16.,46.);
+      const FVector Position = Scar->GetActorTransform().TransformPosition(Edge+FVector(0,0,15));
+      const double Size = FMath::FRandRange(.045,.11)*(1.+.25*Force);
+      AAlchemyWall::ThrowFragment(*Debris,Hit,FMath::VRand().ToOrientationQuat(),Position,
+          FVector(Size,Size*.48,Size*1.35),false);
+    }
+    auto* Brick = UMaterialInstanceDynamic::Create(Scar->CrackBase,Debris);
+    Brick->SetVectorParameterValue(TEXT("Color"),FLinearColor(.22f,.105f,.045f));
+    TInlineComponentArray<UStaticMeshComponent*> Fragments(Debris);
+    for (auto* Chip : Fragments)
+    {
+      Chip->SetMaterial(0,Brick);
+      Chip->SetPhysicsLinearVelocity(Chip->GetPhysicsLinearVelocity().GetClampedToMaxSize(340.));
+    }
+  }
+  return Scar->DentFX!=nullptr;
 }
 
 void AAlchemyBreak::MarkSurface(const FHitResult& Hit)
@@ -191,8 +340,8 @@ void AAlchemyBreak::AdvanceStones(float Dt)
     }
     if (auto* Enemy = Cast<AFireSentry>(Hit.GetActor()); Enemy && !Enemy->IsDefeated())
     {
-      if (bPunched) Impact(Hit.ImpactPoint,Velocities[I].GetSafeNormal(),true);
-      Enemy->KnockAway(Velocities[I],bPunched ? AFireSentry::ELaunch::Punch : AFireSentry::ELaunch::Wall);
+      Impact(Hit.ImpactPoint,Velocities[I].GetSafeNormal(),true);
+      Enemy->KnockAway(Velocities[I],AFireSentry::ELaunch::Punch);
       if (auto* Player = Cast<AIsdkSamplePawnClass>(GetOwner())) Player->OnCounterHit();
       for (auto& Part : Stones) Part->DestroyComponent();
       Stones.Reset();
@@ -241,7 +390,16 @@ void AAlchemyBreak::Tick(float DeltaSeconds)
     Flash->SetVisibility(false);
   }
   const float Fade = FMath::Clamp((MarkTime - Age) / .7f, .01f, 1.f);
-  if (Fade < 1.f)
+  if (DentFX && (Age<.14f || Age-DeltaSeconds<.1f || Fade<1.f))
+  {
+    const float Depth = (22.f+10.f*Strength)*FMath::SmoothStep(0.f,.085f,Age)*Fade;
+    DentFX->SetScalarParameterValue(TEXT("DentDepth"),Depth);
+  }
+  if (bWallSlam && Age<.14f)
+  {
+    Cracks->SetRelativeScale3D(FVector(.15+.85*FMath::SmoothStep(0.f,.10f,Age)));
+  }
+  else if (Fade < 1.f)
   {
     Cracks->SetRelativeScale3D(FVector(Fade));
   }
