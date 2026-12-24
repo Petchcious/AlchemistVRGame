@@ -218,6 +218,7 @@ bool FSnapWallTest::RunTest(const FString&)
   TestFalse(TEXT("Light fades"), Light && Light->IsVisible());
   TestNull(TEXT("Flames expire"), Dummy->FindComponentByClass<UMaterialBillboardComponent>());
   TestEqual(TEXT("Palm fire cannot charge"), Dummy->GetStacks(), 0);
+  int32 LastLook = INDEX_NONE;
   for (int32 Count = 1; Count <= 4; ++Count)
   {
     FireAt(true,0);
@@ -226,6 +227,8 @@ bool FSnapWallTest::RunTest(const FString&)
     for (TActorIterator<AGroundFire> It(World); It; ++It)
     {
       ++Fires;
+      TestNotEqual(TEXT("A new look every time"), It->GetLook(), LastLook);
+      LastLook = It->GetLook();
       TestTrue(TEXT("Fire starts at the feet"), FVector::Dist(It->GetActorLocation(),
           Dummy->GetActorLocation() - FVector::UpVector * 135.) < 1.);
       It->Tick(.2f);
@@ -277,7 +280,17 @@ bool FSnapWallTest::RunTest(const FString&)
     for (auto* Layer : Layers) TestFalse(TEXT("Flash does not block shots"), Layer->IsCollisionEnabled());
     TestNull(TEXT("No second flash right after the first"), ABigBlast::Raise(*World, FVector(0,3400,120), false, .1f));
     It->Tick(1.f);
-    TestTrue(TEXT("Flash fades"), Flare->Intensity < 1.f);
+    TestTrue(TEXT("White-out gives way to steady fire"), Flare->Intensity > 12000.f && Flare->Intensity < 30000.f);
+    It->Tick(ABigBlast::PillarAt - 1.1f);
+    TestTrue(TEXT("Dark before the pillar"), Flare->Intensity < 1.f);
+    It->Tick(.15f);
+    TestTrue(TEXT("Pillar lights up"), Flare->Intensity > 35000.f);
+    TestNull(TEXT("No flash right after the pillar"), ABigBlast::Raise(*World, FVector(0,3400,120), false, .1f));
+    TInlineComponentArray<UStaticMeshComponent*> Banks(*It);
+    TestEqual(TEXT("Smoke curls up around it"), Banks.Num(), 2 + ABigBlast::SmokeBanks);
+    for (auto* Bank : Banks) TestFalse(TEXT("Smoke does not block shots"), Bank->IsCollisionEnabled());
+    It->Tick(1.f);
+    TestTrue(TEXT("Fire goes out"), Flare->Intensity < 1.f);
   }
   TestEqual(TEXT("One big blast per finisher"), Bigs, 1);
   {
@@ -348,7 +361,7 @@ bool FSnapWallTest::RunTest(const FString&)
       }
     }
   }
-  TestEqual(TEXT("Giant crossed column"), Columns, 2);
+  TestEqual(TEXT("The big blast replaces the crossed column"), Columns, 0);
   TestEqual(TEXT("The big blast replaces the nova"), Novas, 0);
   Dummy->Tick(.7f);
   TestFalse(TEXT("Finisher light fades after defeat"), Light && Light->IsVisible());

@@ -51,7 +51,8 @@ class ASnapFireball : public AActor
 
  private:
   void SpawnCloud(FVector Center, float Diameter);
-  void Erupt(FVector Center, bool bFinisher);
+  // bDrawn: an ABigBlast already shows the fire.
+  void Erupt(FVector Center, bool bFinisher, bool bDrawn = false);
   void SpawnWave(FVector Center);
   void SetFlame(bool bBlue);
   void SulfurStep(int32 Step);

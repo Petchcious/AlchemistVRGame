@@ -7,23 +7,25 @@
 
 class UPointLightComponent;
 
-// A normal snap hit on a body: flames shoot up from the floor around it, light the ground,
-// tear into thin streaks and leave a ring of smoke. Smaller than the finisher.
+// A normal snap hit: a drawn blast bursts from the floor, billows, keeps breaking open while it cools
+// and leaves a ring of smoke. Six looks, never the same one twice in a row. Smaller than the finisher.
 UCLASS(Transient, NotPlaceable)
 class AGroundFire : public AActor
 {
   GENERATED_BODY()
 
  public:
-  static constexpr float BurnSeconds = 1.5f;
+  static constexpr float BurnSeconds = 3.f;
+  static constexpr int32 Looks = 6;
 
   AGroundFire();
   // Feet is used where no floor lies below. A new fire replaces one still burning at the same spot.
   static AGroundFire* Raise(UWorld& World, const FVector& Body, const FVector& Feet, float Power, bool bIce);
   virtual void Tick(float DeltaSeconds) override;
+  int32 GetLook() const { return Look; }
 
  private:
-  void Start(float InPower, bool bInIce);
+  void Start(float InPower, bool bInIce, float InHeap);
 
   UPROPERTY()
   TArray<TObjectPtr<UStaticMeshComponent>> Flames;
@@ -40,6 +42,8 @@ class AGroundFire : public AActor
   UPROPERTY(Transient)
   FSoftPuffs Smoke;
 
+  int32 Look = 0;
+  float Heap = 0.f;  // How much fire of earlier hits glows behind this one.
   float Power = 1.f;
   float Age = 0.f;
   bool bSmoked = false;

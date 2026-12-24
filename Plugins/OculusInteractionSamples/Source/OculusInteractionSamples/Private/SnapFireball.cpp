@@ -429,7 +429,7 @@ void ASnapFireball::Tick(float DeltaSeconds)
       {
         ImpactFrame(Front, 1050.f, true);
       }
-      Erupt(GetActorLocation(), true);
+      Erupt(GetActorLocation(), true, bBigBlast);
       if (auto* Victim = FinisherTarget.Get())
       {
         Victim->PulseFirelight(Front, ArcData.G > .5f, true);
@@ -658,18 +658,19 @@ void ASnapFireball::SulfurStep(int32 Step)
   SetFlame(Step % 2 == 0);
   if (Step == 0)
   {
-    if (!bGiant || !ABigBlast::Raise(*GetWorld(), Center, true, ABigBlast::DarkSeconds))
+    bBigBlast = bGiant && ABigBlast::Raise(*GetWorld(), Center, true, ABigBlast::DarkSeconds) != nullptr;
+    if (!bBigBlast)
     {
       ImpactFrame(Center, bGiant ? 1050.f : 560.f, true);
     }
-    Erupt(Center, bGiant);
+    Erupt(Center, bGiant, bBigBlast);
     if (!bGiant)
     {
       SpawnWave(Center);
     }
     return;
   }
-  if (Step == 1)
+  if (Step == 1 && !bBigBlast)
   {
     ImpactFrame(Center, bGiant ? 720.f : 420.f, true);
     if (bGiant)
@@ -695,9 +696,12 @@ void ASnapFireball::SulfurStep(int32 Step)
   }
 }
 
-void ASnapFireball::Erupt(FVector Center, bool bFinisher)
+void ASnapFireball::Erupt(FVector Center, bool bFinisher, bool bDrawn)
 {
-  SpawnCloud(Center, bFinisher ? 970.f : 630.f);
+  if (!bDrawn)
+  {
+    SpawnCloud(Center, bFinisher ? 970.f : 630.f);
+  }
   if (bFinisher)
   {
     SpawnWave(Center);
@@ -707,6 +711,10 @@ void ASnapFireball::Erupt(FVector Center, bool bFinisher)
   // The finisher keeps the clip's own explosion at its original pitch.
   UGameplayStatics::PlaySoundAtLocation(this, bFinisher ? FinisherSound : EruptSound, Center,
       (bFinisher ? 1.f : .9f) * Volume, bFinisher ? 1.f : VaryPitch());
+  if (bDrawn)
+  {
+    return;
+  }
   AActor* Flash = SpawnFlash(*GetWorld(), Center, bFinisher ? 1.65f : 1.15f);
   if (!Flash)
   {
@@ -749,6 +757,20 @@ void ASnapFireball::PlayExplosion(AActor& Source, const FHitResult& Hit, const A
   if (!Shot)
   {
     ATunnelMood::Shake(*Source.GetWorld(), Hit.ImpactPoint, .75f);  // Chained spikes.
+  }
+  if (Shot && Shot->bSnapArc && !Shot->bHostile)
+  {
+    // A snap close above the ground bursts from the floor, like a hit on a body.
+    FHitResult Floor;
+    const FVector Spot = Hit.ImpactPoint + Hit.ImpactNormal * 45.;
+    if (Source.GetWorld()->LineTraceSingleByObjectType(Floor, Spot, Spot - FVector::UpVector * 170.,
+        FCollisionObjectQueryParams(ECC_WorldStatic)) && Floor.ImpactNormal.Z >= .72 && !Cast<AAlchemyWall>(Floor.GetActor()))
+    {
+      AGroundFire::Raise(*Source.GetWorld(), Spot, Floor.ImpactPoint, .9f * FX.Power, FX.ArcData.G > .5f);
+      UGameplayStatics::PlaySoundAtLocation(&Source, FX.BlastSounds[FMath::RandHelper(FX.BlastSounds.Num())],
+          Hit.ImpactPoint, .8f * FX.Volume, VaryPitch());
+      return;
+    }
   }
   const FVector Center = Hit.ImpactPoint + Hit.ImpactNormal * 8.0f * FX.Power;
   if (auto* Cloud = Source.GetWorld()->SpawnActor<ABlastCloud>(Center, FRotator::ZeroRotator))

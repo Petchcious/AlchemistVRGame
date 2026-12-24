@@ -16,15 +16,30 @@
 
 namespace
 {
-constexpr float FireLightPeak = 15000.f;  // The finisher uses 42000.
+constexpr float FireLightPeak = 17500.f;  // The finisher uses 42000.
 
 struct FFlameSheet
 {
-  // Toward the viewer, to the side, height, width. Centimetres at power 1.
-  float Front, Side, Height, Width;
+  // Toward the viewer, to the side, and scale. Centimetres at power 1.
+  float Front, Side, Scale;
 };
-// A tall sheet behind the body and a low one in front, so the body stands inside the fire.
-constexpr FFlameSheet FlameSheets[] = {{-26.f, 0.f, 450.f, 380.f}, {38.f, 0.f, 260.f, 310.f}};
+// A big blast behind the body and a low one in front, so the body stands inside the fire.
+constexpr FFlameSheet FlameSheets[] = {{-30.f, 0.f, 1.f}, {42.f, 22.f, .46f}};
+constexpr float SheetHeight = 480.f, SheetWidth = 520.f;  // As drawn by M_GroundFire.
+
+// Deals all looks in random order before any comes back.
+int32 DealLook()
+{
+  static TArray<int32> Deck;
+  static int32 Last = INDEX_NONE;
+  if (Deck.IsEmpty())
+  {
+    for (int32 Index = 0; Index < AGroundFire::Looks; ++Index) Deck.Insert(Index, FMath::RandRange(0, Deck.Num()));
+    if (Deck.Last() == Last) Deck.Swap(0, Deck.Num() - 1);
+  }
+  Last = Deck.Pop();
+  return Last;
+}
 }
 
 AGroundFire::AGroundFire()
@@ -63,39 +78,45 @@ AGroundFire* AGroundFire::Raise(UWorld& World, const FVector& Body, const FVecto
       FCollisionObjectQueryParams(ECC_WorldStatic)) && Floor.ImpactNormal.Z >= .72 && !Cast<AAlchemyWall>(Floor.GetActor());
   const FVector Base = bFloor ? FVector(Floor.ImpactPoint) : Feet;
   // Quick snaps on one enemy must not pile up layers of transparent flames.
+  float Heap = 0.f;
   for (TActorIterator<AGroundFire> It(&World); It; ++It)
   {
     if (FVector::Distance(It->GetActorLocation(), Base) < 70.)
     {
+      if (It->Age < BurnSeconds * .7f) Heap = FMath::Max(Heap, FMath::Min(1.f, .7f + .3f * It->Heap));
       It->Destroy();
     }
   }
   auto* Fire = World.SpawnActor<AGroundFire>(Base, FRotator::ZeroRotator);
   if (Fire)
   {
-    Fire->Start(Power, bIce);
+    Fire->Start(Power, bIce, Heap);
     ABlastCloud::MarkFloor(World, Base, 270.f * Power, bIce);
   }
   return Fire;
 }
 
-void AGroundFire::Start(float InPower, bool bInIce)
+void AGroundFire::Start(float InPower, bool bInIce, float InHeap)
 {
   Power = InPower;
-  SetLifeSpan(3.2f);
+  Heap = InHeap;
+  Look = DealLook();
+  SetLifeSpan(BurnSeconds + 1.6f);
   for (int32 Index = 0; Index < Flames.Num(); ++Index)
   {
-    if (auto* Look = Flames[Index]->CreateDynamicMaterialInstance(0))
+    if (auto* Paint = Flames[Index]->CreateDynamicMaterialInstance(0))
     {
-      Look->SetScalarParameterValue(TEXT("Born"), GetWorld()->GetTimeSeconds() + Index * .03f);
-      Look->SetScalarParameterValue(TEXT("Life"), BurnSeconds - Index * .08f);
-      Look->SetScalarParameterValue(TEXT("Ice"), bInIce ? 1.f : 0.f);
-      Look->SetScalarParameterValue(TEXT("Seed"), FMath::FRand());
+      Paint->SetScalarParameterValue(TEXT("Born"), GetWorld()->GetTimeSeconds() + Index * .06f);
+      Paint->SetScalarParameterValue(TEXT("Life"), BurnSeconds - Index * .7f);
+      Paint->SetScalarParameterValue(TEXT("Ice"), bInIce ? 1.f : 0.f);
+      Paint->SetScalarParameterValue(TEXT("Seed"), FMath::FRand());
+      Paint->SetScalarParameterValue(TEXT("Kind"), (Look + Index * 2) % Looks);
+      Paint->SetScalarParameterValue(TEXT("Heap"), Index ? 0.f : Heap);
     }
   }
   Smoke.Init(*this, Flames[0]->GetStaticMesh(), SmokeMaterial, 16);
   Glow->SetLightColor(bInIce ? FLinearColor(.12f, .5f, 1.f) : FLinearColor(1.f, .17f, .012f));
-  Glow->SetAttenuationRadius(620.f * Power);
+  Glow->SetAttenuationRadius(760.f * Power);
   if (auto* Roar = UGameplayStatics::SpawnSoundAttached(RoarSound, GetRootComponent(), NAME_None, FVector::ZeroVector,
       EAttachLocation::KeepRelativeOffset, true, .5f, FMath::FRandRange(.94f, 1.08f)))
   {
@@ -121,15 +142,16 @@ void AGroundFire::Tick(float DeltaSeconds)
     const FFlameSheet& Sheet = FlameSheets[Index];
     Flames[Index]->SetVisibility(bBurning);
     Flames[Index]->SetWorldTransform(FTransform(FRotationMatrix::MakeFromXZ(FVector::UpVector, Facing).ToQuat(),
-        Base + Facing * FMath::Min<double>(Sheet.Front, Room) + Side * Sheet.Side + FVector::UpVector * (Sheet.Height * Power * .5),
-        FVector(Sheet.Height * Power * .01, Sheet.Width * Power * .01, 1.)));
+        Base + Facing * FMath::Min<double>(Sheet.Front, Room) + Side * Sheet.Side + FVector::UpVector * (SheetHeight * Sheet.Scale * Power * .5),
+        FVector(SheetHeight * Sheet.Scale * Power * .01, SheetWidth * Sheet.Scale * Power * .01, 1.)));
   }
   // One smooth rise and fall with a slight waver. No strobing.
-  const float Level = FMath::SmoothStep(0.f, .07f, Age + .02f) * (1.f - FMath::SmoothStep(.4f, BurnSeconds, Age));
+  const float Level = FMath::SmoothStep(0.f, .07f, Age + .02f) * (1.f - .45f * FMath::SmoothStep(.15f, .5f, Age)) *
+      (1.f - FMath::SmoothStep(1.1f, BurnSeconds * .85f, Age));
   Glow->SetWorldLocation(Base + Facing * 70. + FVector::UpVector * 75.);
-  Glow->SetIntensity(FireLightPeak * FMath::Min(Power, 1.2f) * Level * (.94f + .06f * FMath::Sin(Age * 14.f)));
+  Glow->SetIntensity(FireLightPeak * FMath::Min(Power, 1.2f) * Level * (.88f + .12f * FMath::Sin(Age * 13.f + Look)));
   Glow->SetVisibility(bBurning);
-  if (!bSmoked && Age >= .3f)
+  if (!bSmoked && Age >= .9f)
   {
     bSmoked = true;
     for (int32 Index = 0; Index < 16; ++Index)
@@ -137,11 +159,11 @@ void AGroundFire::Tick(float DeltaSeconds)
       const FVector Out = FRotator(0, Index * 22.5 + FMath::FRandRange(-7., 7.), 0).Vector();
       const float Shade = FMath::FRandRange(.26f, .4f);
       FSoftPuffs::FPuff Puff;
-      Puff.Location = Base + Out * 55. * Power + FVector::UpVector * 20.;
+      Puff.Location = Base + Out * 95. * Power + FVector::UpVector * 20.;
       Puff.Velocity = Out * FMath::FRandRange(48.f, 70.f) + FVector::UpVector * FMath::FRandRange(6.f, 16.f);
-      Puff.Life = FMath::FRandRange(1.6f, 2.4f);
-      Puff.StartSize = 45.f * Power;
-      Puff.EndSize = 105.f * Power;
+      Puff.Life = FMath::FRandRange(2.4f, 3.5f);
+      Puff.StartSize = 60.f * Power;
+      Puff.EndSize = 150.f * Power;
       Puff.Opacity = .95f;
       Smoke.Emit(Puff, FLinearColor(Shade, Shade * .95f, Shade * .9f));
     }

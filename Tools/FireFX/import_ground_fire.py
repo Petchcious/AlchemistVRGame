@@ -1,102 +1,118 @@
-"""Creates or updates M_GroundFire, the flame column of a normal snap hit.
+"""Creates or updates M_GroundFire, the six drawn blasts of a normal snap hit.
 Run with Unreal's PythonScript commandlet. Safe to run again."""
-import unreal as u
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from toon_fire import TOON, make, uv, u
 
-lib, mel, MP = u.EditorAssetLibrary, u.MaterialEditingLibrary, u.MaterialProperty
-PATH = '/Game/Gloves/M_GroundFire'
-# UV.x runs up from the floor, UV.y across.
-CODE = """
-struct FNoise
-{
-  float Hash(float2 p) { return frac(sin(dot(p,float2(41.31,289.17)))*4373.5); }
-  float Value(float2 p)
-  {
-    float2 i=floor(p), f=frac(p);
-    f=f*f*(3-2*f);
-    return lerp(lerp(Hash(i),Hash(i+float2(1,0)),f.x),lerp(Hash(i+float2(0,1)),Hash(i+1),f.x),f.y);
-  }
-} N;
+# UV.x runs up from the floor, UV.y across. Kind picks one of six drawn blasts.
+CODE = TOON + """
 float t=max(0,Clock-Born);
 float age=saturate(t/Life);
-float h=UV.x, x=(UV.y-.5)*2;
-// Shoots up in about a tenth of a second.
-float top=.05+.95*(1-exp(-t*16));
-// Bend the space so the flames lick and curl, more so higher up.
-float w1=N.Value(float2(x*1.9+Seed*31,h*2.8-t*4.2))-.5;
-float w2=N.Value(float2(x*4.6-Seed*17,h*6.5-t*7.5))-.5;
-float w3=N.Value(float2(x*11+Seed*7,h*15-t*12))-.5;
-float xw=x+(.10+.85*h)*(w1*.80+w2*.48)+w3*.09;
-// Pointed tongues of different heights.
-float tongue=1-abs(2*N.Value(float2(xw*4.6+Seed*23,h*1.3-t*3.6))-1);
-float reach=top*(.34+.66*tongue)*(1-.45*xw*xw);
-float width=.50+.20*smoothstep(0,.4,h)-.22*smoothstep(.5,1,h);
-float body=min(.55*(width-abs(xw)),.62*(reach-h))+w3*.035;
-// Loose licks torn off above the tongues.
-float lick=N.Value(float2(xw*3.8+Seed*41,h*4.6-t*7));
-body=max(body,min(.42*(lick-.70),.45*(width-abs(xw)))-.25*smoothstep(.80,1,h/top));
-body-=.16*(1-smoothstep(0,.05,h))*smoothstep(.15,.5,abs(x));
-// Thins into rising streaks as it dies.
-float streak=1-abs(2*N.Value(float2(x*7+w1*1.6+Seed*53,h*.9-t*1.9))-1);
-float die=smoothstep(.45,1,age);
-body=lerp(body,min(body+.05,.34*(streak-.74)),smoothstep(0,.45,die))-.085*die*die*die;
-float frame=(1-smoothstep(.80,.98,abs(x)))*(1-smoothstep(.90,.99,h));
-float alpha=smoothstep(0,.012,body)*frame;
-float3 red=lerp(float3(1.9,.17,.008),float3(.02,.22,1.9),Ice);
-float3 orange=lerp(float3(2.6,.62,.02),float3(.05,.75,2.7),Ice);
-float3 gold=lerp(float3(2.9,1.55,.10),float3(.25,1.7,3.0),Ice);
-float3 core=lerp(float3(3.0,2.5,.95),float3(1.5,2.6,3.0),Ice);
-// Flat bands, like drawn fire, with dark strokes curling through the middle.
-float curl=1-abs(2*N.Value(float2(xw*3.4+Seed*11,h*4.2-t*5.2))-1);
-float heat=body-.13*smoothstep(.55,1,curl)*(.35+h)-.05*h;
-float3 color=lerp(red,orange,smoothstep(.008,.018,heat));
-color=lerp(color,gold,smoothstep(.026,.036,heat));
-color=lerp(color,core,smoothstep(.058,.072,heat));
-// Hot haze around the flames.
-float haze=.42*exp(min(0,body)*13)*(1-die)*(1-smoothstep(.45,.95,abs(x)))*(1-smoothstep(.55,.97,h))*smoothstep(0,.06,h);
+float side=frac(Seed*7.3)>.5?1:-1;
+float2 p=float2((UV.y-.5)*5.2*side,UV.x*4.8);
+int kind=int(Kind+.5);
+// Half width, height, ball size, starting heat, how fast it cools, crescents.
+float wide=1.25, tall=3.1, ball=.80, hot=1.12, cool=.62, lick=0;
+if(kind==1) { wide=1.75; tall=2.4; ball=.84; hot=1.16; cool=.66; lick=.35; }
+if(kind==2) { wide=1.75; tall=1.9; ball=.86; hot=.98; cool=.60; lick=.6; }
+if(kind==3) { wide=1.35; tall=2.4; ball=1.12; hot=1.20; cool=.58; lick=.25; F.Rough=.35; }
+if(kind==4) { wide=1.85; tall=2.7; ball=.90; hot=.90; cool=.62; lick=1; }
+if(kind==5) { wide=1.70; tall=2.4; ball=.74; hot=1.14; cool=.60; lick=.4; }
+// The heat bends the drawing a little and climbs through it.
+float2 w=float2(F.Value(p*1.1+float2(Seed*31,-t*1.9)),F.Value(p*1.1+float2(9-Seed*17,-t*1.7)))-.5;
+float2 s=p+w*(.22+.30*age)*smoothstep(0,.8,p.y);
+float gone=smoothstep(.50,1,age);
+F.Glint=lerp(.95,.45,smoothstep(.3,.75,age));
+// Fire of the hit before still glows behind this one.
+[loop] for(int j=0;j<6;++j)
+{
+  float4 k=F.Rand(j+40,Seed);
+  F.Puff(s,float2((k.x*2-1)*1.7,.5+k.y*2.1+t*.5),(.75+.45*k.z)*Heap,.42-.30*t,k.w,saturate(t*.75),0);
+}
+[loop] for(int i=0;i<16;++i)
+{
+  float4 k=F.Rand(i,Seed);
+  // Later balls lie nearer the middle and in front.
+  float ring=1-i/15.0;
+  float a=3.14159*(.04+.92*frac(k.x+i*.382));
+  float2 to=float2(cos(a)*wide,sin(a)*tall)*(.25+.75*ring)*(.7+.3*k.y);
+  float late=.16*k.z*ring;
+  if(kind==5)
+  {
+    // Rolls along the floor from one side to the other.
+    float x=i/15.0;
+    to=float2((x*2-1)*wide,.30+tall*k.y*(.35+.65*x));
+    late=.30*x;
+  }
+  float u=t-late;
+  float g=1-exp(-max(0,u)*9);
+  float2 c=to*g+float2(k.w-.5,1)*(.10+.26*k.y)*max(0,u);
+  c.y=max(c.y,.10);
+  float r=ball*(.55+.62*k.z)*g*(1+.20*t);
+  float h=hot-cool*max(0,u)*(.75+.5*k.w)-.26*ring*smoothstep(.05,.35,t);
+  F.Puff(s,c,r,h,k.w,saturate(gone*(.55+.75*k.y)),lick*smoothstep(.10,.35,u)*step(.30,k.x));
+}
+// Fresh balls keep breaking through while the first ones cool.
+[loop] for(int n=0;n<7;++n)
+{
+  float4 k=F.Rand(n+70,Seed);
+  float u=t-(.38+.15*n);
+  float g=1-exp(-max(0,u)*8);
+  float2 c=float2((k.x*2-1)*wide*.75,.45+k.y*tall*.62)+float2(0,.35)*max(0,u);
+  F.Puff(s,c,ball*(.50+.45*k.z)*g,1.15-.85*max(0,u),k.w,saturate(gone*1.2),max(lick,.4)*smoothstep(.2,.4,u));
+}
+// The first instant: spikes, forks or a beam.
+float hit=smoothstep(0,.03,t)*(1-smoothstep(.09,.24,t));
+if(hit>0)
+{
+  if(kind==0||kind==5||kind==3)
+  {
+    float2 o=p-float2(0,.35);
+    float q=atan2(o.y,o.x)*(kind==3?4.5:3.2)+Seed*40;
+    float spike=abs(frac(q)-.5)*2;
+    float reach=(.75+1.7*pow(spike,3)*(.55+.45*F.Hash(float2(floor(q),3))))*(.35+.65*smoothstep(0,.07,t));
+    float z=(reach-length(o))*hit;
+    float body=smoothstep(0,.04,z);
+    F.Heat=lerp(F.Heat,.62+.45*saturate(z*2),body); F.Cover=max(F.Cover,body); F.Near=max(F.Near,z);
+  }
+  if(kind==2||kind==5)
+  {
+    F.Streak(p,float2(.1,.15),float2(1.55,2.7),.30,hit);
+    F.Streak(p,float2(.1,.15),float2(2.3,1.0),.22,hit);
+    F.Streak(p,float2(-.1,.15),float2(-1.2,2.3),.20,hit);
+  }
+  if(kind==1||kind==4) F.Streak(p,float2(-.2,.2),float2(1.7,4.6),.34,hit);
+}
+// White cracks through the cooling ball.
+if(kind==2||kind==1)
+{
+  float v=1-abs(2*F.Value(s*1.3+w*2.2+Seed*13-float2(0,t*.5))-1);
+  float crack=smoothstep(.945,.965,v)*smoothstep(.20,.34,t)*(1-smoothstep(.42,.62,age))*smoothstep(.10,.3,F.Near);
+  F.Heat=lerp(F.Heat,.95,crack);
+}
+// Fire runs out along the floor.
+float run=1-exp(-t*5);
+float low=.05+.20*F.Value(float2(p.x*2.6+Seed*9,t*3));
+float sweep=min(low-p.y,(.6+1.8*run-abs(p.x))*.4)-.35*smoothstep(.25,.8,age);
+float skirt=smoothstep(0,.03,sweep);
+F.Heat=lerp(F.Heat,.86-.7*age,skirt*(1-F.Cover)); F.Cover=max(F.Cover,skirt); F.Near=max(F.Near,sweep);
+float3 color=F.Ramp(F.Heat);
+float frame=(1-smoothstep(2.25,2.58,abs(p.x)))*(1-smoothstep(4.25,4.75,p.y));
+// Burnt-out parts turn to thin soot instead of vanishing.
+float cover=F.Cover*lerp(1,.45,smoothstep(.16,.02,F.Heat));
+float haze=.55*exp(min(0,F.Near)*2.6)*(1-smoothstep(.30,.85,age))*smoothstep(0,.05,t)*(1-smoothstep(1.5,2.5,abs(p.x)))*(1-smoothstep(3.2,4.7,p.y));
 // Embers.
-float2 q=float2(x*9+Seed*8,h*9-t*4.5);
+float2 q=float2(p.x*1.9+Seed*8,p.y*1.9-t*2.6);
 q.x+=.5*sin(q.y*.8+t*2);
-float r=N.Hash(floor(q));
+float r=F.Hash(floor(q));
 float2 d=frac(q)-.5+float2(r-.5,frac(r*17)-.5)*.6;
-float ember=step(.62,r)*(1-smoothstep(.3,1,length(d*float2(11,6))));
-ember*=smoothstep(.1,.3,t)*(1-smoothstep(.8,1,age))*(1-smoothstep(.55,.95,abs(x)))*(1-smoothstep(.75,1,h));
-float cover=saturate(alpha+ember);
-float total=cover+haze*(1-cover);
-float3 solid=lerp(gold,color,alpha/max(cover,.001));
-return float4((solid*cover+orange*.75*haze*(1-cover))/max(total,.001),total);
+float ember=step(.60,r)*(1-smoothstep(.3,1,length(d*float2(13,8))))*smoothstep(.12,.3,t)*(1-smoothstep(.85,1,age));
+float solid=saturate(max(cover,ember));
+color=lerp(color,F.Ramp(.6),ember*(1-step(.5,F.Heat)));
+float total=solid+haze*(1-solid);
+float fade=frame*(1-smoothstep(.90,1,age));
+return float4((color*solid+F.Ramp(.40)*.55*haze*(1-solid))/max(total,.001),total*fade);
 """
 
-if lib.does_asset_exist(PATH):
-    m = lib.load_asset(PATH)
-    c = mel.get_inputs_for_material_expression(m, mel.get_material_property_input_node(m, MP.MP_EMISSIVE_COLOR))[0]
-    c.set_editor_property('code', CODE)
-else:
-    m = u.AssetToolsHelpers.get_asset_tools().create_asset('M_GroundFire', '/Game/Gloves', u.Material, u.MaterialFactoryNew())
-    m.set_editor_property('blend_mode', u.BlendMode.BLEND_TRANSLUCENT)
-    m.set_editor_property('shading_model', u.MaterialShadingModel.MSM_UNLIT)
-    m.set_editor_property('two_sided', True)
-    wires = {'UV': mel.create_material_expression(m, u.MaterialExpressionTextureCoordinate, -800, 0),
-             'Clock': mel.create_material_expression(m, u.MaterialExpressionTime, -800, 100)}
-    for i, (name, value) in enumerate((('Born', 0.), ('Life', 1.2), ('Ice', 0.), ('Seed', 0.))):
-        p = mel.create_material_expression(m, u.MaterialExpressionScalarParameter, -800, 200 + i * 100)
-        p.set_editor_property('parameter_name', name)
-        p.set_editor_property('default_value', value)
-        wires[name] = p
-    c = mel.create_material_expression(m, u.MaterialExpressionCustom, -480, 0)
-    c.set_editor_property('output_type', u.CustomMaterialOutputType.CMOT_FLOAT4)
-    c.set_editor_property('code', CODE)
-    inputs = []
-    for name in wires:
-        i = u.CustomInput(); i.set_editor_property('input_name', name); inputs.append(i)
-    c.set_editor_property('inputs', inputs)
-    for name, source in wires.items():
-        assert mel.connect_material_expressions(source, '', c, name), name
-    for alpha in (False, True):
-        mask = mel.create_material_expression(m, u.MaterialExpressionComponentMask, -225, 200 if alpha else 0)
-        for channel in 'rgba':
-            mask.set_editor_property(channel, (channel == 'a') == alpha)
-        assert mel.connect_material_expressions(c, '', mask, '')
-        assert mel.connect_material_property(mask, '', MP.MP_OPACITY if alpha else MP.MP_EMISSIVE_COLOR)
-mel.recompile_material(m)
-assert lib.save_loaded_asset(m, False)
+make('M_GroundFire', CODE, [('Born', 0.), ('Life', 3.), ('Ice', 0.), ('Seed', 0.), ('Kind', 0.), ('Heap', 0.)], uv, False)
 u.log('GROUNDFIRE_READY')
