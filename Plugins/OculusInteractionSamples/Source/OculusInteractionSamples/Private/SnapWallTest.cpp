@@ -281,15 +281,20 @@ bool FSnapWallTest::RunTest(const FString&)
     TestNull(TEXT("No second flash right after the first"), ABigBlast::Raise(*World, FVector(0,3400,120), false, .1f));
     It->Tick(1.f);
     TestTrue(TEXT("White-out gives way to steady fire"), Flare->Intensity > 12000.f && Flare->Intensity < 30000.f);
-    It->Tick(ABigBlast::PillarAt - 1.1f);
-    TestTrue(TEXT("Dark before the pillar"), Flare->Intensity < 1.f);
-    It->Tick(.15f);
-    TestTrue(TEXT("Pillar lights up"), Flare->Intensity > 35000.f);
-    TestNull(TEXT("No flash right after the pillar"), ABigBlast::Raise(*World, FVector(0,3400,120), false, .1f));
+    float Last = Flare->Intensity, Jump = 0.f, Dimmest = Last;
+    for (float Time = 1.05f; Time < ABigBlast::PillarAt + .9f; Time += .05f)
+    {
+      It->Tick(.05f);
+      Jump = FMath::Max(Jump, FMath::Abs(Flare->Intensity - Last));
+      Last = Flare->Intensity;
+      Dimmest = FMath::Min(Dimmest, Last);
+    }
+    TestTrue(TEXT("Fire never dies before the column"), Dimmest > 12000.f);
+    TestTrue(TEXT("Column swells without a second flash"), Jump < 3000.f && Last < 35000.f);
     TInlineComponentArray<UStaticMeshComponent*> Banks(*It);
     TestEqual(TEXT("Smoke curls up around it"), Banks.Num(), 2 + ABigBlast::SmokeBanks);
     for (auto* Bank : Banks) TestFalse(TEXT("Smoke does not block shots"), Bank->IsCollisionEnabled());
-    It->Tick(1.f);
+    It->Tick(ABigBlast::FireSeconds - ABigBlast::PillarAt - .8f);
     TestTrue(TEXT("Fire goes out"), Flare->Intensity < 1.f);
   }
   TestEqual(TEXT("One big blast per finisher"), Bigs, 1);

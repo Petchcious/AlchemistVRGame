@@ -29,8 +29,8 @@ class UBlastShake : public UCameraModifier
 };
 
 // The look of a big explosion, about six seconds long. Fire winds in, one dark impact frame, a white-out
-// that shakes the camera, three blasts bursting out of each other, a whirl that falls into a dome,
-// a second dark frame, a pillar of fire, and curling smoke. Damage and debris belong to the caller.
+// that shakes the camera, three blasts bursting out of each other, then the same fire climbs into a column
+// and leaves curling smoke. The column is a swell, not a second hit: no flash, no shake. Damage and debris belong to the caller.
 // Alchemy.BlastFlash and Alchemy.BlastShake scale what the player feels.
 UCLASS(Transient, NotPlaceable)
 class ABigBlast : public AActor
@@ -42,8 +42,8 @@ class ABigBlast : public AActor
   static constexpr float WindUp = .2f;
   // Flashes closer together than this could trigger photosensitive players.
   static constexpr float MinGap = 1.1f;
-  static constexpr float PillarAt = 2.15f;  // After the boom.
-  static constexpr float FireSeconds = 3.f;
+  static constexpr float PillarAt = 1.75f;  // Fire starts to climb, seconds after the boom.
+  static constexpr float FireSeconds = 4.f;
   static constexpr int32 SmokeBanks = 6;
 
   ABigBlast();
@@ -53,8 +53,6 @@ class ABigBlast : public AActor
 
  private:
   void Start(bool bInIce, float BoomDelay);
-  // Another blast flashes soon: skip this one's second dark frame, glow and shake.
-  void Calm();
   void Shake(APlayerCameraManager* Camera, float Strength);
   void RaiseSmoke(const FVector& Eye);
 
@@ -65,7 +63,7 @@ class ABigBlast : public AActor
   TObjectPtr<UMaterialInterface> SmokeMaterial;
 
   UPROPERTY()
-  TObjectPtr<class USoundBase> PillarSound;
+  TObjectPtr<class USoundBase> ColumnSound;
 
   UPROPERTY()
   TObjectPtr<USoundBase> RoarSound;
@@ -80,6 +78,9 @@ class ABigBlast : public AActor
   TObjectPtr<UPointLightComponent> Light;
 
   UPROPERTY(Transient)
+  TObjectPtr<class UAudioComponent> ColumnRoar;
+
+  UPROPERTY(Transient)
   TObjectPtr<UMaterialInstanceDynamic> VeilLook;
 
   float Boom = 0.f;
@@ -87,8 +88,7 @@ class ABigBlast : public AActor
   float FloorZ = 0.f;
   bool bIce = false;
   bool bBoomed = false;
-  bool bPillar = false;
   bool bSmoked = false;
-  bool bCalm = false;
+  bool bHushed = false;
   bool bReplaced = false;
 };

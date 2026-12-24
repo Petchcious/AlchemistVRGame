@@ -26,17 +26,16 @@ float b=t-Boom;
 float side=frac(Seed*7.3)>.5?1:-1;
 float2 p=float2((UV.y-.5)*side,UV.x-.5)*18;
 float r=length(p);
-float a=atan2(p.y,p.x);
 float3 cream=lerp(float3(5.2,4.7,3.0),float3(3.2,4.7,5.4),Ice);
 float3 orange=F.Ramp(.40), red=F.Ramp(.2);
 if(b<-.075)
 {
-  // Everything winds into the centre.
+  // Straight streaks of fire rush into the centre.
   float k=saturate(t/max(Boom-.075,.01));
-  float rr=r*(1+k*1.3);
-  float spin=a+3.1*log(rr+.12)+k*7;
-  float arc=pow(saturate(.5+.5*cos(spin*2+1.1*F.Value(p*1.4+Seed*9))),14);
-  float thin=pow(saturate(.5+.5*cos(spin*3+2.1)),40);
+  float2 dir=p/max(r,.001);
+  float head=lerp(3.4,.3,k*k)+1.8*(F.Value(dir*5+Seed*17)-.5);
+  float arc=smoothstep(.56,.64,F.Value(dir*11-Seed*5))*smoothstep(head-.1,head+.3,r)*(1-smoothstep(head+.5,head+2.2,r));
+  float thin=smoothstep(.66,.74,F.Value(dir*27+Seed*3))*smoothstep(head-.5,head-.1,r)*(1-smoothstep(head+.2,head+1.5,r));
   float glow=exp(-r*r*.42);
   float body=saturate(1.25-r/2.7);
   float3 c=lerp(red,orange,saturate(body*1.2))+F.Ramp(.6)*glow*.8;
@@ -45,7 +44,6 @@ if(b<-.075)
   return float4(c,alpha);
 }
 float y=p.y+Floor;
-float dark=max(step(b,0),step(Pillar-.09,b)*step(b,Pillar));
 if(b<0)
 {
   // Impact frame: two flat inks, no light at all.
@@ -62,9 +60,9 @@ float2 g=float2(p.x,y);
 float2 w=float2(F.Value(g*.55+float2(Seed*31,-b*1.6)),F.Value(g*.55+float2(9-Seed*17,-b*1.4)))-.5;
 float2 s=g+w*(.5+.35*b)*smoothstep(0,1.5,y);
 int now=b<.70?0:b<1.32?1:2;
-float close=smoothstep(Pillar-.50,Pillar-.12,b);
-// Nothing of them is left once the pillar rises.
-int last=b<Pillar-.09?now*12+12:0;
+// From Pillar on they are drawn into a rising column and burn away in it.
+float close=smoothstep(Pillar+.25,Pillar+1.15,b), pull=smoothstep(Pillar-.15,Pillar+1.0,b);
+int last=b<Pillar+1.25?now*12+12:0;
 [loop] for(int j=max(0,now-1)*12;j<last;++j)
 {
   int gen=j/12, i=j-gen*12;
@@ -77,19 +75,20 @@ int last=b<Pillar-.09?now*12+12:0;
   float u=b-start-.13*k.z*ring;
   float gr=1-exp(-max(0,u)*(gen==0?10:7.5));
   float2 c=to*gr+float2((k.w-.5)*.5,.55)*max(0,u);
+  c=float2(c.x*(1-.62*pull),c.y+pull*pull*(1.2+1.6*k.y)*smoothstep(.6,2.6,c.y));
   c.y=max(c.y,.2);
   float size=(gen==1?2.25:1.95)*(.55+.62*k.z)*gr*(1+.16*max(0,u));
   float hot=(gen==0?1.18:gen==1?.98:1.10)-(gen==0?.95:.62)*max(0,u)*(.7+.6*k.w)-.24*ring*smoothstep(.05,.3,u);
   F.Rough=gen==1?.55:1;
   float old=smoothstep(.75,1.45,u);
-  F.Puff(s,c,size,hot,k.w,saturate(max(old,close)*(.6+.8*k.y)),(gen==1?1:.55)*smoothstep(.12,.35,u)*step(.25,k.x));
+  F.Puff(s,c,size,hot,k.w,saturate(max(old,close)*(.6+.8*k.y)),(gen==1?1:.55)*smoothstep(.12,.35,u)*(1-smoothstep(.65,1.05,u))*step(.25,k.x));
 }
 // Each burst opens with bright petals thrown outward.
 float since=b-(now==0?0:now==1?.70:1.32);
 float hit=smoothstep(0,.03,since)*(1-smoothstep(.08,.32,since))*(now==2?.7:1);
 {
   float2 o=g-float2(0,.7);
-  float turn=atan2(o.y,o.x)+(now-1)*.5*length(o)*.35;
+  float turn=atan2(o.y,o.x)+(now-1)*.02*length(o);
   float f=turn*(now==1?2.2:3.4)+Seed*40+now*3.3;
   float spike=abs(frac(f)-.5)*2;
   float len=length(o);
@@ -99,68 +98,42 @@ float hit=smoothstep(0,.03,since)*(1-smoothstep(.08,.32,since))*(now==2?.7:1);
   float body=smoothstep(0,.06,z);
   F.Heat=lerp(F.Heat,(now==0?.70:.52)+.5*saturate(z*1.2),body); F.Cover=max(F.Cover,body); F.Near=max(F.Near,z);
 }
-// Then the fire is wound up into arms that sweep around the middle.
-float wound=smoothstep(1.42,1.62,b)*(1-close);
-if(wound>0)
+// The same fire climbs into one column: slow at first, rolling upward, open at the top.
+float v=b-Pillar;
+F.Near-=4*smoothstep(.45,1.2,v);
+if(v>0)
 {
-  float2 o=g-float2(0,1.7);
-  float len=length(o)*.80;
-  float turn=atan2(o.y,o.x)+2.3*log(len+.3)-b*5.5;
-  float n=F.Value(o*.9+float2(Seed*5,-b*2));
-  float arm=.5+.5*cos(turn*2+n*2.4);
-  float fine=.5+.5*cos(turn*5+n*5+1.3);
-  float z=smoothstep(3.9+.8*arm,3.3,len);
-  float h=.24+.52*smoothstep(.25,.75,arm)+.40*smoothstep(.72,.84,fine)*smoothstep(.25,.5,arm)-.22*smoothstep(.30,.10,fine)+.30*exp(-len*len*.5);
-  float body=z*wound*smoothstep(.10,.22,arm+.5*exp(-len*.5));
-  F.Heat=lerp(F.Heat,h,smoothstep(.45,.55,body)); F.Cover=max(F.Cover,smoothstep(.45,.55,body)); F.Near=max(F.Near,3.4-len-(1-wound)*6);
-}
-// It all falls into one smooth dome.
-float dome=smoothstep(Pillar-.44,Pillar-.30,b)*step(b,Pillar-.09);
-if(dome>0)
-{
-  float R=lerp(4.2,1.7,smoothstep(Pillar-.44,Pillar-.09,b));
-  float z=(R-length(g-float2(0,.15))+.05*F.Value(g*3-b*6))*dome;
-  float body=smoothstep(0,.05,z);
-  F.Heat=lerp(F.Heat,lerp(.38,1.05,saturate(z*1.6)),body); F.Cover=max(F.Cover,body); F.Near=max(F.Near,z-(1-dome)*6);
-}
-// A second dark frame with one thin line of fire, then the line opens into a pillar.
-float up=b-(Pillar-.09);
-float beam=0;
-if(up>=0)
-{
-  F.Cover*=step(up,-1); F.Near=-9;
-  float v=up-.09;
-  float wide=v<0?.09:.20+2.0*(1-exp(-v*9))*(1-smoothstep(.34,.74,v));
-  wide*=1+.35*exp(-y*1.6)+.05*sin(y*2.1-b*25)+.04*sin(y*4.7-b*41); wide*=.5+.5*smoothstep(.34,-.1,v)+.5*exp(-pow((v-.33)/.10,2));
-  float x=g.x-y*.20;
-  float z=wide-abs(x);
-  // Ends as separate threads.
-  float thread=F.Value(float2(x*7+Seed*30,y*.10));
-  z=min(z,lerp(9,(thread-.62)*1.2,smoothstep(.46,.60,v)))-smoothstep(.62,.80,v)*3;
-  beam=smoothstep(0,.05,z);
-  F.Heat=lerp(.40,1.1,saturate(z*3.2)); F.Cover=beam; F.Near=z;
+  float grow=smoothstep(0,1.05,v), end=smoothstep(1.15,2.2,v);
+  float top=lerp(.6,12.5,grow*(.35+.65*grow));
+  float x=g.x-y*.10-.30*sin(y*.62-b*2.6+Seed*6)*smoothstep(0,3,y);
+  // Lumps travel up the edges, big ones slower than small ones.
+  float big=F.Value(float2(x*.55+Seed*11,y*.62-v*3.6)), mid=F.Value(float2(x*1.5-Seed*7,y*1.35-v*5.6)), fine=F.Value(float2(x*3.4,y*2.6-v*8));
+  float wide=(1.35+1.25*exp(-y*.6)+.07*y)*(.62+.38*smoothstep(0,.9,v))*(1-.40*end);
+  float z=wide-abs(x)+(big-.5)*1.15+(mid-.5)*.70+(fine-.5)*.22;
+  z=min(z,(top-y)*.55+(big-.5)*1.1);
+  // Ends by breaking into rising tongues.
+  z-=end*(.15+2.6*F.Value(float2(x*1.5+Seed*30,y*.42-v*2.4)))+smoothstep(1.95,2.35,v)*3;
+  float body=smoothstep(0,.06,z);
+  float tongue=F.Value(float2(x*1.25+Seed*19+.5*mid,y*.40-v*3.4));
+  float h=.28+.50*saturate(z*.62)+.62*(tongue-.5)+.16*(mid-.5)-.30*end-.018*y;
+  // At first it only shows where it is hotter than the fire it grows out of.
+  h=max(h,F.Heat*F.Cover*(1-smoothstep(.45,1.15,v)));
+  F.Heat=lerp(F.Heat,h,body); F.Cover=max(F.Cover,body); F.Near=max(F.Near,z);
 }
 float3 color=F.Heat>.77?lerp(F.Ramp(F.Heat),cream,saturate((F.Heat-.77)*4)):F.Ramp(F.Heat);
 float cover=F.Cover*lerp(1,.35,smoothstep(.16,.02,F.Heat));
-float live=1-smoothstep(Pillar+.55,Pillar+.80,b);
-float haze=(up<0?.60:.42*step(.09,up))*exp(min(0,F.Near)*1.15)*live;
+float live=1-smoothstep(Pillar+1.2,Pillar+2.3,b);
+float haze=lerp(.60,.42,pull)*exp(min(0,F.Near)*1.15)*live;
 // Embers rise long after the fire is gone.
 float2 q=float2(p.x*1.1+Seed*8,y*1.1-b*1.7);
 q.x+=.5*sin(q.y*.8+b*1.4);
 float e=F.Hash(floor(q));
 float2 d=frac(q)-.5+float2(e-.5,frac(e*17)-.5)*.6;
-float ember=step(.52,e)*(1-smoothstep(.3,1,length(d*float2(26,17))))*smoothstep(.2,.5,b)*(1-smoothstep(Pillar+1.6,Pillar+2.9,b+e))*(1-smoothstep(3.5,6.5,abs(p.x)))*(1-dark);
+float ember=step(.52,e)*(1-smoothstep(.3,1,length(d*float2(26,17))))*smoothstep(.2,.5,b)*(1-smoothstep(Pillar+2.2,Pillar+3.5,b+e))*(1-smoothstep(3.5,6.5,abs(p.x)));
 float solid=saturate(max(cover,ember));
 color=lerp(color,F.Ramp(.62),ember*(1-cover));
 float total=solid+haze*(1-solid);
 float3 result=(color*solid+orange*.55*haze*(1-solid))/max(total,.001);
-if(dark>0)
-{
-  float ragged=7.4+1.3*F.Value(p/max(r,.001)*5+Seed*5);
-  float ink=.93*(1-Calm)*(1-smoothstep(ragged-.3,ragged,r));
-  result=lerp(lerp(float3(.012,.008,.008),float3(.006,.008,.014),Ice),result,cover);
-  total=max(ink,cover);
-}
 total*=ground*(1-smoothstep(7.2,8.9,r));
 return float4(result,total);
 """
@@ -188,8 +161,8 @@ float gone=smoothstep(.40,1,age);
 float h=F.Heat;
 float3 c=lerp(float3(.120,.110,.103),float3(.185,.172,.160),smoothstep(.28,.36,h));
 c=lerp(c,float3(.33,.312,.288),smoothstep(.70,.78,h));
-// Lit by the pillar while it burns.
-c+=lerp(float3(.75,.20,.03),float3(.05,.28,.8),Ice)*smoothstep(.50,.70,h)*exp(-t*2.6);
+// Lit by the column while it burns.
+c+=lerp(float3(.75,.20,.03),float3(.05,.28,.8),Ice)*smoothstep(.50,.70,h)*exp(-t*1.5);
 float frame=(1-smoothstep(1.10,1.24,abs(p.x)))*(1-smoothstep(1.8,1.97,p.y))*smoothstep(0,.05,p.y);
 return float4(c,F.Cover*lerp(.60,.90,smoothstep(.0,.5,p.y))*frame*(1-smoothstep(.70,1,age)));
 """
@@ -203,12 +176,10 @@ float2 dir=normalize(float2(dot(v,side),dot(v,up))+.00001);
 float3 cream=lerp(float3(4.2,3.8,2.5),float3(2.6,3.8,4.4),Ice);
 float3 yellow=lerp(float3(3.6,2.1,.35),float3(.45,2.1,3.7),Ice);
 float3 orange=lerp(float3(2.2,.50,.03),float3(.05,.62,2.3),Ice);
-// The pillar gets a dark frame and a warm glow of its own, unless another blast just flashed.
-float rise=b-Pillar;
-if(b<0||(rise>-.09&&rise<0))
+if(b<0)
 {
   // Dark frame with speed lines that point at the blast.
-  float on=b<0?step(-.075,b):1-Calm;
+  float on=step(-.075,b);
   float n=N.Value(dir*13+Seed*17);
   float lines=smoothstep(.70,.74,n)*(1-smoothstep(.70,.90,face+.10*N.Value(dir*31)));
   float shade=lerp(.86,.30,smoothstep(.55,.95,face));
@@ -219,7 +190,6 @@ if(b<0||(rise>-.09&&rise<0))
 float flash=smoothstep(0,.03,b)*(.62*(1-smoothstep(.06,.17,b))+.38*(1-smoothstep(.10,.70,b)));
 float toward=lerp(.55,1,smoothstep(-.4,.85,face));
 float power=flash*toward;
-if(rise>=0) power=.26*smoothstep(0,.05,rise)*(1-smoothstep(.08,.40,rise))*toward*(1-Calm);
 float3 c=lerp(orange,yellow,smoothstep(.12,.38,power));
 c=lerp(c,cream,smoothstep(.45,.80,power));
 return float4(c,saturate(power*1.05)*.97*Strength);
@@ -233,8 +203,8 @@ def aim(m):
     return {'View': mel.create_material_expression(m, u.MaterialExpressionCameraVectorWS, -800, 0), 'Aim': p}
 
 
-BASE = [('Born', 0.), ('Boom', .2), ('Ice', 0.), ('Seed', 0.), ('Pillar', 2.15), ('Calm', 0.)]
-make('M_BigBlast', BLAST, BASE + [('Floor', 1.35)], uv, False)
+BASE = [('Born', 0.), ('Boom', .2), ('Ice', 0.), ('Seed', 0.)]
+make('M_BigBlast', BLAST, BASE + [('Pillar', 1.75), ('Floor', 1.35)], uv, False)
 make('M_CurlSmoke', SMOKE, [('Born', 0.), ('Life', 3.2), ('Ice', 0.), ('Seed', 0.)], uv, False)
 make('M_BlastVeil', VEIL, BASE + [('Strength', 1.)], aim, True)
 u.log('BIGBLAST_READY')

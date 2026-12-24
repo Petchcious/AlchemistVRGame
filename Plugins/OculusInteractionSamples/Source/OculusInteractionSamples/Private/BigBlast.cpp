@@ -60,10 +60,10 @@ ABigBlast::ABigBlast()
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> BlastAsset(TEXT("/Game/Gloves/M_BigBlast.M_BigBlast"));
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> VeilAsset(TEXT("/Game/Gloves/M_BlastVeil.M_BlastVeil"));
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> CurlAsset(TEXT("/Game/Gloves/M_CurlSmoke.M_CurlSmoke"));
-  static ConstructorHelpers::FObjectFinder<USoundBase> Heavy(TEXT("/Game/Gloves/FireSFX/S_FireExplosionHeavy01.S_FireExplosionHeavy01"));
+  static ConstructorHelpers::FObjectFinder<USoundBase> Jet(TEXT("/Game/Gloves/FireSFX/S_FireJetRoarLoop.S_FireJetRoarLoop"));
   static ConstructorHelpers::FObjectFinder<USoundBase> Roar(TEXT("/Game/Gloves/FireSFX/S_FireRoarInfernoLoopClip.S_FireRoarInfernoLoopClip"));
   SmokeMaterial = CurlAsset.Object;
-  PillarSound = Heavy.Object;
+  ColumnSound = Jet.Object;
   RoarSound = Roar.Object;
   const auto Add = [this](const TCHAR* Name, UStaticMesh* Mesh, UMaterialInterface* Material, int32 Order)
   {
@@ -93,15 +93,13 @@ ABigBlast* ABigBlast::Raise(UWorld& World, const FVector& Center, bool bIce, flo
 {
   for (TActorIterator<ABigBlast> It(&World); It; ++It)
   {
-    const float SincePillar = It->Age - It->Boom - PillarAt;
-    if (It->Age < MinGap || (!It->bCalm && SincePillar > -.1f && SincePillar < MinGap))
+    if (It->Age < MinGap)
     {
       return nullptr;
     }
   }
   for (TActorIterator<ABigBlast> It(&World); It; ++It)
   {
-    It->Calm();
     // Two of these sheets over each other are too much for the eye and the GPU. The smoke stays.
     It->bReplaced |= FVector::Dist2D(It->GetActorLocation(), Center) < 400.;
   }
@@ -113,23 +111,11 @@ ABigBlast* ABigBlast::Raise(UWorld& World, const FVector& Center, bool bIce, flo
   return Big;
 }
 
-void ABigBlast::Calm()
-{
-  bCalm = true;
-  for (UStaticMeshComponent* Part : {Blast.Get(), Veil.Get()})
-  {
-    if (auto* Look = Cast<UMaterialInstanceDynamic>(Part->GetMaterial(0)))
-    {
-      Look->SetScalarParameterValue(TEXT("Calm"), 1.f);
-    }
-  }
-}
-
 void ABigBlast::Start(bool bInIce, float BoomDelay)
 {
   bIce = bInIce;
   Boom = BoomDelay;
-  SetLifeSpan(Boom + PillarAt + 4.4f);
+  SetLifeSpan(Boom + PillarAt + 5.4f);
   const float Seed = FMath::FRand();
   for (UStaticMeshComponent* Part : {Blast.Get(), Veil.Get()})
   {
@@ -174,23 +160,22 @@ void ABigBlast::Tick(float DeltaSeconds)
   const double Ahead = Since < 0.f ? -60. : FMath::Min(150., ToEye.Size() * .4);
   Blast->SetWorldLocationAndRotation(Center + Facing * Ahead, FRotationMatrix::MakeFromZX(Facing, FVector::UpVector).ToQuat());
   // The last second shows embers only.
-  Blast->SetVisibility(!bReplaced && Since < FireSeconds + 1.6f);
+  Blast->SetVisibility(!bReplaced && Since < PillarAt + 3.5f);
 
   const float Flash = FMath::Clamp(CVarBlastFlash.GetValueOnGameThread(), 0.f, 1.f) * Near;
   // Clear until the dark frame, but shown from the start: a mesh first shown on that frame can come too late.
-  Veil->SetVisibility(Camera && Flash > 0.f && (Since < .75f || (!bCalm && Since > PillarAt - .3f && Since < PillarAt + .65f)));
+  Veil->SetVisibility(Camera && Flash > 0.f && Since < .75f);
   Veil->SetWorldLocation(Eye);
   if (VeilLook)
   {
     VeilLook->SetScalarParameterValue(TEXT("Strength"), Flash);
     VeilLook->SetVectorParameterValue(TEXT("Aim"), FLinearColor(FVector(-Facing)));
   }
-  // White flash, then steady fire that wavers slowly, dark for a moment, and the pillar.
+  // White flash, then steady fire that wavers slowly, swells with the column and dies down.
   const float Up = Since - PillarAt;
   float Level = FMath::SmoothStep(-.01f, .03f, Since) * (1.f - FMath::SmoothStep(.12f, .7f, Since));
-  Level = FMath::Max(Level, FMath::SmoothStep(0.f, .1f, Since) * (.17f + .025f * FMath::Sin(Since * 11.f)) *
-      (1.f - FMath::SmoothStep(PillarAt - .4f, PillarAt - .1f, Since)));
-  Level = FMath::Max(Level, (bCalm ? .18f : .42f) * FMath::SmoothStep(0.f, .05f, Up) * (1.f - FMath::SmoothStep(.35f, .95f, Up)));
+  Level = FMath::Max(Level, FMath::SmoothStep(0.f, .1f, Since) * (.17f + .025f * FMath::Sin(Since * 11.f) + .07f * FMath::SmoothStep(0.f, 1.f, Up)) *
+      (1.f - FMath::SmoothStep(1.f, FireSeconds - PillarAt, Up)));
   if (bReplaced) Level = 0.f;
   // Gold while it flashes, deep orange while it burns.
   const float Burn = FMath::SmoothStep(.1f, .45f, Since);
@@ -210,19 +195,22 @@ void ABigBlast::Tick(float DeltaSeconds)
       Roar->FadeOut(FireSeconds, 0.f);
     }
   }
-  if (!bSmoked && Up >= -.1f)
+  if (!bSmoked && Up >= .55f)
   {
     bSmoked = true;
     RaiseSmoke(Eye);
   }
-  if (!bPillar && Up >= 0.f)
+  if (!ColumnRoar && Up >= 0.f && Up < 1.f && !bReplaced)
   {
-    bPillar = true;
-    if (!bReplaced)
-    {
-      UGameplayStatics::PlaySoundAtLocation(this, PillarSound, Center, .85f, FMath::FRandRange(.86f, .94f));
-      if (!bCalm) Shake(Camera, Near * .55f);
-    }
+    // Swells in with the fire. A new bang here would read as another explosion.
+    ColumnRoar = UGameplayStatics::SpawnSoundAttached(ColumnSound, GetRootComponent(), NAME_None, FVector::ZeroVector,
+        EAttachLocation::KeepRelativeOffset, true, .6f, .85f);
+    if (ColumnRoar) ColumnRoar->FadeIn(.8f, 1.f);
+  }
+  if (ColumnRoar && Up >= 1.f && !bHushed)
+  {
+    bHushed = true;
+    ColumnRoar->FadeOut(1.f, 0.f);
   }
   for (UStaticMeshComponent* Bank : Smoke)
   {
@@ -257,7 +245,7 @@ void ABigBlast::RaiseSmoke(const FVector& Eye)
   const double Room = FVector::Dist2D(Eye, Base) * .5;
   for (int32 Index = 0; Index < SmokeBanks; ++Index)
   {
-    // Left and right in turn, from back to front, with a gap in the middle where the pillar stood.
+    // Left and right in turn, from back to front, with a gap in the middle where the column stands.
     const double Aside = (Index % 2 ? 1. : -1.) * FMath::FRandRange(150., 320.);
     // Leave air in front of a player who stands close.
     const double Toward = FMath::Min(-190. + 380. * Index / (SmokeBanks - 1) + FMath::FRandRange(-40., 40.), Room);
@@ -277,7 +265,7 @@ void ABigBlast::RaiseSmoke(const FVector& Eye)
     float Seed = FMath::FRand();
     while ((FMath::Frac(Seed * 7.3f) > .5f) != bRight) Seed = FMath::FRand();
     Look->SetScalarParameterValue(TEXT("Seed"), Seed);
-    Look->SetScalarParameterValue(TEXT("Born"), GetWorld()->GetTimeSeconds() + .1f + FMath::FRandRange(0.f, .3f));
+    Look->SetScalarParameterValue(TEXT("Born"), GetWorld()->GetTimeSeconds() + FMath::FRandRange(0.f, .7f));
     Look->SetScalarParameterValue(TEXT("Life"), FMath::FRandRange(3.f, 3.9f));
     Look->SetScalarParameterValue(TEXT("Ice"), bIce ? 1.f : 0.f);
     Bank->SetMaterial(0, Look);
