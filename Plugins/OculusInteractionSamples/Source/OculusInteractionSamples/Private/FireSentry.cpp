@@ -1,4 +1,5 @@
 #include "FireSentry.h"
+#include "StonePrison.h"
 #include "AlchemyBreak.h"
 #include "Components/AudioComponent.h"
 #include "Components/PointLightComponent.h"
@@ -267,10 +268,20 @@ bool AFireSentry::RegisterSnap(bool bPaired)
     return true;
   }
   ++Stacks;
+  RefreshStacks();
+  return false;
+}
+
+void AFireSentry::RefreshStacks()
+{
+  if (!Stacks)
+  {
+    Meter->SetText(FText::GetEmpty());
+    return;
+  }
   Meter->SetTextRenderColor(Stacks == MaxStacks ? FColor(255,219,63) : FColor::White);
   Meter->SetText(FText::FromString(Stacks == MaxStacks ? FString(TEXT("READY"))
       : FString::Printf(TEXT("%d / %d"), Stacks, MaxStacks)));
-  return false;
 }
 
 void AFireSentry::PulseFirelight(FVector Contact, bool bIce, bool bFinal)
@@ -285,9 +296,12 @@ void AFireSentry::PulseFirelight(FVector Contact, bool bIce, bool bFinal)
   Firelight->SetVisibility(true);
 }
 
+AStonePrison* AFireSentry::GetPrison() const { return Prison.Get(); }
+bool AFireSentry::IsImprisoned() const { return Prison.IsValid(); }
+
 void AFireSentry::Rush()
 {
-  if (bDefeated || IsAirborne()) return;
+  if (bDefeated || IsAirborne() || IsImprisoned()) return;
   RushTime = 4.5f;
   UntilShot = 2.f;
   bCharging = false;
@@ -397,13 +411,15 @@ void AFireSentry::Tick(float DeltaSeconds)
     SetActorLocation(Position);
     if (!IsAirborne()) Meter->SetText(FText::GetEmpty());
   }
-  Manny->UpdateSentry(MotionTime, IsAirborne() ? 1.f : FMath::SmoothStep(0.f,.48f,BurnTime),
+  Manny->UpdateSentry(MotionTime, IsImprisoned() ? .78f+.2f*FMath::Sin(MotionTime*12.f) :
+      IsAirborne() ? 1.f : FMath::SmoothStep(0.f,.48f,BurnTime),
       bCharging, IsRushing() && BraceTime<=0.f);
   if (BurnTime <= 0.f && !Flames.IsEmpty())
   {
     for (auto& Flame : Flames) Flame->DestroyComponent();
     Flames.Reset();
   }
+  if (IsImprisoned()) return;
   auto* Player = Cast<AIsdkSamplePawnClass>(GetOwner());
   if (!IsValid(Player))
   {

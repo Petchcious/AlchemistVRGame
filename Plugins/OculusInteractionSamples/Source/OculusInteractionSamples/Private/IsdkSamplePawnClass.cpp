@@ -31,6 +31,7 @@
 #include "AlchemyWall.h"
 #include "AlchemyBreak.h"
 #include "WallSpike.h"
+#include "StonePrison.h"
 #include "Components/SkinnedMeshComponent.h"
 #include "Core/IsdkConditional.h"
 #include "DataSources/IsdkIHandJoints.h"
@@ -64,7 +65,10 @@ static TAutoConsoleVariable<int32> CVarTunnelWaves(TEXT("Alchemy.TunnelWaves"), 
     TEXT("Set before starting FMATunnel. 0: continuous combat. 1: three waves and results."));
 
 static TAutoConsoleVariable<int32> CVarGrabPull(TEXT("Alchemy.GrabPull"), 1,
-    TEXT("1: grab and pull with either hand. 0: legacy directional fist walk."));
+    TEXT("1: grab and pull. 0: legacy directional fist walk. Both respect Alchemy.MoveHand."));
+
+static TAutoConsoleVariable<int32> CVarMoveHand(TEXT("Alchemy.MoveHand"), 1,
+    TEXT("Fist locomotion only. 0: off, 1: left, 2: right, 3: both. Punches and spells remain available."));
 
 AIsdkSamplePawnClass::AIsdkSamplePawnClass()
 {
@@ -220,11 +224,11 @@ void AIsdkSamplePawnClass::OnCounterHit()
 {
   if (Health<=0.f) return;
   ComboTime = 4.5f;
-  ComboHold[0] = ComboHold[1] = 0.f;
+  ComboHold = 0.f;
   AFireSentry* Closest = nullptr;
   for (auto& Entry : Sentries)
   {
-    if (!IsValid(Entry.Get()) || Entry->IsDefeated() || Entry->IsAirborne()) continue;
+    if (!IsValid(Entry.Get()) || Entry->IsDefeated() || Entry->IsAirborne() || Entry->IsImprisoned()) continue;
     if (!Closest || GetSquaredDistanceTo(Entry.Get()) < GetSquaredDistanceTo(Closest)) Closest = Entry.Get();
   }
   if (Closest)
@@ -298,7 +302,7 @@ void AIsdkSamplePawnClass::PopulateArena(UCameraComponent* View, FName LevelName
       FHitResult Floor;
       if (!GetWorld()->LineTraceSingleByChannel(Floor, Point, Point - FVector::UpVector * 400.,
           ECC_Visibility, Query) || Floor.ImpactNormal.Z < .8 || Cast<AAlchemyWall>(Floor.GetActor()) ||
-          Cast<AWallSpike>(Floor.GetActor()) || Cast<AFireSentry>(Floor.GetActor()))
+          Cast<AWallSpike>(Floor.GetActor()) || Cast<AStonePrison>(Floor.GetActor()) || Cast<AFireSentry>(Floor.GetActor()))
       {
         continue;
       }
@@ -418,7 +422,7 @@ bool AIsdkSamplePawnClass::TrySnap(FVector SnapLocation, bool bLeft)
         return true;
     }
     if (GetWorld()->LineTraceSingleByChannel(Target, Eye, Eye + Aim.Vector() * 950., ECC_Visibility, Query)
-        && Cast<AFireSentry>(Target.GetActor()) &&
+        && (Cast<AFireSentry>(Target.GetActor()) || Cast<AStonePrison>(Target.GetActor())) &&
         FVector::DotProduct(Target.ImpactPoint - SnapLocation, Aim.Vector()) > 0.)
     {
       Aim = (Target.ImpactPoint - SnapLocation).Rotation();
@@ -554,8 +558,6 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
     bWalking = false;
     bPalmsTogether = false;
     EndCast();
-    FeedbackTime = 0.f;
-    for (auto& Ring : CastRings) Ring->SetVisibility(false);
     for (FTrackedSnapHand& Hand : TrackedSnapHands)
     {
       *Hand.Gesture = {};
@@ -579,6 +581,16 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
   UpdateTraining(ViewCamera, DeltaSeconds);
   TOptional<FVector> LeftWrist, RightWrist;
   const bool bGrabPull = CVarGrabPull.GetValueOnGameThread() != 0;
+  const int32 MoveMask = CVarMoveHand.GetValueOnGameThread();
+  for (int32 I=0; I<2; ++I)
+  {
+    // Clear the previous grip before snap arbitration on a live mode change.
+    if (!AllowsFistMovement(MoveMask,I))
+    {
+      PullHands[I] = {};
+      FistWalks[I] = {};
+    }
+  }
   FVector RawWrist[2] = {FVector::ZeroVector,FVector::ZeroVector};
   float Curls[2] = {2.f, 2.f};
   float Thumbs[2] = {0.f, 0.f};
@@ -703,7 +715,7 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
       const FVector4 Fingers(Reach(EIsdkHandBones::HandIndexTip), PalmDistance,
           Reach(EIsdkHandBones::HandRingTip), Reach(EIsdkHandBones::HandPinkyTip));
       CastInput[Index] = {InventoryHands[Index].bTracked,Root.TransformPosition(Palm),
-          Tips[Index][0],Tips[Index][1],Root.TransformPosition(Knuckle),ReadPose(Fingers),InventoryHands[Index].PalmNormal};
+          Tips[Index][0],Tips[Index][1],Root.TransformPosition(Knuckle),ReadPose(Fingers,Signs[Index].Pose)};
       if (CastInput[Index].Tracked && CastInput[Index].Pose!=ECastPose::Point)
         bWaitPointRelease[Index]=false;
       Barrage->UpdateHand(Index, bFree && !bWaitPointRelease[Index], Fingers,
@@ -718,9 +730,8 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
     }
     // Closing the walking fist must not count as a snap.
     const int32 MoveIndex = bLeft ? 0 : 1;
-    // A free-hand snap can interrupt a locked cast. Closing the casting fist never can.
-    const bool bCasting = bWallReady && (bPalmsTogether || LockedPower==ECastPose::None || SelectorHand==MoveIndex ||
-        CastInput[MoveIndex].Pose==ECastPose::Point || PointHold[0]>0.f || PointHold[1]>0.f);
+    // Both hands contribute to the recipe until contact or cancellation.
+    const bool bCasting = bWallReady;
     if (HasResult() || bCasting || bBlockSnap || (bGrabPull ? PullHands[MoveIndex].IsGripping() : FistWalks[MoveIndex].IsWalking()))
     {
       *Hand.Gesture = {};
@@ -728,7 +739,7 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
     }
     if (Hand.Gesture->Update(DeltaSeconds, PinchGap, PalmDistance))
     {
-      if (TrySnap(Root.TransformPosition(MiddleTip), bLeft) && bWallReady) EndCast();
+      TrySnap(Root.TransformPosition(MiddleTip), bLeft);
       // Fingers can fold into a fist after a snap. Ask for an open hand again.
       FistWalks[bLeft ? 0 : 1] = {};
       PullHands[MoveIndex] = {};
@@ -765,7 +776,7 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
     for (int32 I=0; I<2; ++I)
     {
       const auto& Hand = InventoryHands[I];
-      const bool bFree = ViewCamera && Hand.bTracked && Health > 0.f && !bPalmsTogether && !bWallReady &&
+      const bool bFree = AllowsFistMovement(MoveMask,I) && ViewCamera && Hand.bTracked && Health > 0.f && !bPalmsTogether && !bWallReady &&
           !bPouchOpen && !IsHolding(I) && !Barrage->IsPointing(I);
       Steps[I] = PullHands[I].Update(DeltaSeconds,bFree,Curls[I],RawWrist[I]-BeforeMove,
           Facing.UnrotateVector(RawWrist[I]-Eye));
@@ -921,7 +932,8 @@ void AIsdkSamplePawnClass::UpdateFistWalk(bool bRightHand, bool bTracked, FVecto
   FFistWalk& Fist = FistWalks[Index];
   const bool bOtherWalks = FistWalks[1 - Index].IsWalking();
   // Clapping, holding an item or using the pouch also closes the hands.
-  if (!View || !IsLocallyControlled() || bPalmsTogether || bWallReady || bPouchOpen || IsHolding(Index) || bOtherWalks ||
+  if (!AllowsFistMovement(CVarMoveHand.GetValueOnGameThread(),Index) ||
+      !View || !IsLocallyControlled() || bPalmsTogether || bWallReady || bPouchOpen || IsHolding(Index) || bOtherWalks ||
       Barrage->IsPointing(Index))
   {
     Fist = {};
@@ -953,7 +965,8 @@ void AIsdkSamplePawnClass::Walk(const FVector& Direction, float Speed, float Del
   FCollisionQueryParams GroundQuery = Query;
   FHitResult Floor;
   while (GetWorld()->LineTraceSingleByChannel(Floor, Eye, Eye - FVector::UpVector * 300, ECC_Visibility, GroundQuery)
-         && (Cast<AWallSpike>(Floor.GetActor()) || (Floor.bStartPenetrating && Cast<AAlchemyWall>(Floor.GetActor()))))
+         && (Cast<AWallSpike>(Floor.GetActor()) || Cast<AStonePrison>(Floor.GetActor()) ||
+             (Floor.bStartPenetrating && Cast<AAlchemyWall>(Floor.GetActor()))))
   {
     GroundQuery.AddIgnoredActor(Floor.GetActor());
   }

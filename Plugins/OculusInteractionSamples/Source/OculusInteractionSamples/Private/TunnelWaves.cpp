@@ -13,6 +13,7 @@
 #include "SnapBarrage.h"
 #include "SnapFireball.h"
 #include "WallSpike.h"
+#include "StonePrison.h"
 #include "WristPouch.h"
 
 namespace
@@ -40,7 +41,8 @@ TArray<FTransform> FindFormation(AActor& Player, const UCameraComponent& View)
       const FVector Point = Start+Direction*Range;
       FHitResult Floor;
       if (!World->LineTraceSingleByChannel(Floor,Point,Point-FVector(0,0,400),ECC_Visibility,Query)
-          || Floor.ImpactNormal.Z<.8 || Cast<AAlchemyWall>(Floor.GetActor()) || Cast<AWallSpike>(Floor.GetActor())) continue;
+          || Floor.ImpactNormal.Z<.8 || Cast<AAlchemyWall>(Floor.GetActor()) || Cast<AWallSpike>(Floor.GetActor())
+          || Cast<AStonePrison>(Floor.GetActor())) continue;
       const FVector Chest = Floor.ImpactPoint+FVector(0,0,135);
       if (World->SweepTestByChannel(Start,Chest,FQuat::Identity,ECC_Visibility,FCollisionShape::MakeSphere(32.f),Query)
           || World->OverlapBlockingTestByChannel(Chest-FVector(0,0,41),FQuat::Identity,ECC_Visibility,
@@ -71,9 +73,10 @@ void AIsdkSamplePawnClass::ClearWave()
     if (It->GetOwner()==this && !It->IsPlatform()) It->Destroy();
   for (TActorIterator<AWallSpike> It(GetWorld()); It; ++It)
     if (It->GetOwner()==this) It->Destroy();
-  ComboTime = FeedbackTime = 0.f;
+  for (TActorIterator<AStonePrison> It(GetWorld()); It; ++It)
+    if (It->GetOwner()==this) It->Destroy();
+  ComboTime = 0.f;
   EndCast();
-  for (auto& Ring : CastRings) Ring->SetVisibility(false);
   Barrage->Clear();
   Volley.Reset();
   RecentSnap.Reset();

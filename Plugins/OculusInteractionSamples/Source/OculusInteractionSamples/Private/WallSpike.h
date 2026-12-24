@@ -29,7 +29,8 @@ class AWallSpike : public AActor
   GENERATED_BODY()
  public:
   AWallSpike();
-  static AWallSpike* CastFrom(AActor& Caster, const FHitResult& Surface, FVector Eye, FVector Look);
+  static bool CastForest(AActor& Caster, const FHitResult& Ground, FVector Eye, FVector Look);
+  static AWallSpike* CastFrom(AActor& Caster, const FHitResult& Surface, FVector Eye, FVector Look, bool bPrison=false);
   virtual void Tick(float DeltaSeconds) override;
   void Shatter(const FHitResult& Hit, bool bSnapBlast = false);
   // True from the moment the stones block until they shatter.
@@ -63,6 +64,11 @@ class AWallSpike : public AActor
   bool bStruck = false;
   TWeakObjectPtr<AWallSpike> NextInRow;
   bool bIntermediate = false;
+  TWeakObjectPtr<class AFireSentry> PrisonTarget;
+  bool bCaptureWave = false;
+  bool bForest = false;
+  UPROPERTY()
+  TObjectPtr<class UStaticMesh> Thorn;
   void IgniteNeighbors(FVector Impact);
   float ChainDelay = 0.f;
   FVector ChainPoint = FVector::ZeroVector;

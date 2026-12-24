@@ -27,10 +27,15 @@ class AFireSentry : public AActor
   void PulseFirelight(FVector Contact, bool bIce, bool bFinal);
   void LaunchRagdoll(FVector Direction, ELaunch Mode = ELaunch::Fire);
   bool IsDefeated() const { return bDefeated; }
+  bool IsImprisoned() const;
+  class AStonePrison* GetPrison() const;
   virtual void Tick(float DeltaSeconds) override;
 
  private:
   friend class FWallPunchTest;
+  friend class AStonePrison;
+  void RefreshStacks();
+  TWeakObjectPtr<AStonePrison> Prison;
   float StoneStop = 0.f;
   float SlamWindow = 0.f;
   TOptional<FHitResult> WallContact;

@@ -9,7 +9,7 @@ class AFinisherWave : public AActor
   GENERATED_BODY()
  public:
   AFinisherWave();
-  void Start(bool bIce);
+  void Start(bool bIce, bool bFromEarth=false);
   virtual void Tick(float DeltaSeconds) override;
 
  private:
@@ -24,4 +24,5 @@ class AFinisherWave : public AActor
   UPROPERTY()
   TArray<TObjectPtr<UStaticMeshComponent>> Dust;
   float Age = 0.f;
+  bool bEarthquake = false;
 };

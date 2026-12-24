@@ -20,6 +20,7 @@
 #include "IsdkSamplePawnClass.h"
 #include "Misc/AutomationTest.h"
 #include "PillarBurst.h"
+#include "StonePrison.h"
 #include "VRMannequin.h"
 #include "Materials/MaterialInstanceDynamic.h"
 
@@ -116,6 +117,57 @@ bool FWallPunchTest::RunTest(const FString&)
     GEngine->DestroyWorldContext(World);
     World->DestroyWorld(false);
   }
+  return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrisonSlamTest,"Alchemy.Combat.PrisonSlam",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPrisonSlamTest::RunTest(const FString&)
+{
+  UWorld::InitializationValues Init;
+  Init.CreatePhysicsScene(true).ShouldSimulatePhysics(true).EnableTraceCollision(true)
+      .CreateNavigation(false).CreateAISystem(false);
+  UWorld* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+  GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+  World->InitializeActorsForPlay(FURL());
+  World->BeginPlay();
+  World->GetWorldSettings()->NotifyBeginPlay();
+  auto* Tunnel=World->SpawnActor<AActor>();
+  auto* Panel=NewObject<UStaticMeshComponent>(Tunnel);
+  Tunnel->SetRootComponent(Panel);
+  Panel->SetStaticMesh(LoadObject<UStaticMesh>(nullptr,TEXT("/Game/FMATunnel/SM_FT_Wall.SM_FT_Wall")));
+  Panel->SetCollisionProfileName(TEXT("BlockAll"));
+  Panel->SetWorldTransform(FTransform(FRotator(0,-90,0),FVector(-100,400,0)));
+  Panel->RegisterComponent();
+  auto* Victim=World->SpawnActor<AFireSentry>(FVector(0,0,135),FRotator(0,180,0));
+  auto* Cage=AStonePrison::Capture(*Tunnel,*Victim,FVector::ZeroVector);
+  if (TestNotNull(TEXT("Prison raised"),Cage))
+  {
+    Cage->Tick(.5f);
+    Victim->Tick(.1f);
+    FHitResult Hit;
+    TestTrue(TEXT("Contact on front slab"),World->LineTraceSingleByChannel(Hit,FVector(-90,0,100),
+        FVector(0,0,100),ECC_Visibility) && Hit.GetActor()==Cage);
+    Cage->Shatter(Hit,FVector(280,0,0));
+  }
+  ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this,World,Victim,Panel,Frame=0]() mutable
+  {
+    World->Tick(LEVELTICK_All,.015f);
+    ++Frame;
+    if (Frame==42)
+    {
+      TestTrue(TEXT("Prisoner dents the real tunnel panel"),!Panel->IsVisible() && Panel->IsQueryCollisionEnabled());
+      TestTrue(TEXT("Held in the impact pose"),Victim->FindComponentByClass<UVRMannequin>()->IsVisible());
+    }
+    if (Frame<115) return false;
+    auto* Body=Victim->FindComponentByClass<USkeletalMeshComponent>();
+    TestTrue(TEXT("Prisoner drops back into ragdoll"),Body->IsVisible() && Body->IsSimulatingPhysics(TEXT("pelvis")));
+    World->EndPlay(EEndPlayReason::Quit);
+    GEngine->DestroyWorldContext(World);
+    World->DestroyWorld(false);
+    return true;
+  }));
   return true;
 }
 

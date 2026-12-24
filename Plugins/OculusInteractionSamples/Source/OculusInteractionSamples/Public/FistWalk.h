@@ -2,6 +2,12 @@
 
 #include "CoreMinimal.h"
 
+// Bit 0 = left, bit 1 = right. Only locomotion consumes this mask.
+inline bool AllowsFistMovement(int32 Mask, int32 Hand)
+{
+  return Mask>=0 && Mask<=3 && (Mask & (1 << Hand))!=0;
+}
+
 // A stroke moves the player opposite the tracked wrist displacement. Positions
 // are relative to the pawn, in world axes, so walking and head yaw cannot feed back.
 struct FGrabPull

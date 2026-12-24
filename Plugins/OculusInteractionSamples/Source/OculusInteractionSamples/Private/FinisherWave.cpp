@@ -31,8 +31,9 @@ AFinisherWave::AFinisherWave()
   Ring->SetTranslucentSortPriority(1);
 }
 
-void AFinisherWave::Start(bool bIce)
+void AFinisherWave::Start(bool bIce, bool bFromEarth)
 {
+  bEarthquake=bFromEarth;
   SetLifeSpan(2.8f);
   const float Born = GetWorld()->GetTimeSeconds();
   auto Animate = [Born,bIce](UStaticMeshComponent* Mesh)
@@ -98,7 +99,18 @@ void AFinisherWave::Tick(float DeltaSeconds)
       const FVector Radial = FVector::VectorPlaneProject(Offset, GetActorUpVector());
       if (FMath::Abs(Offset.Dot(GetActorUpVector())) < 85. && Radial.SizeSquared() <= Front*Front)
       {
-        It->KnockAway(Radial);
+        if (bEarthquake)
+        {
+          // Stop the ground pulse at solid cover, and leave airborne targets to the snap combo.
+          if (It->IsAirborne() || It->IsImprisoned()) continue;
+          FHitResult Hit;
+          const FVector Above=GetActorUpVector()*22.;
+          if (GetWorld()->LineTraceSingleByChannel(Hit,GetActorLocation()+Above,Feet+Above,
+              ECC_Visibility,FCollisionQueryParams(NAME_None,false,GetOwner())) &&
+              !Cast<AFireSentry>(Hit.GetActor())) continue;
+          It->KnockAway(Radial,AFireSentry::ELaunch::Wall);
+        }
+        else It->KnockAway(Radial);
       }
     }
   }

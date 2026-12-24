@@ -1,6 +1,7 @@
 #include "AlchemyWall.h"
 #include "AlchemyBreak.h"
 #include "WallSpike.h"
+#include "StonePrison.h"
 #include "Engine/World.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -52,7 +53,8 @@ bool AAlchemyWall::SweepWalk(UWorld& World, FVector Start, FVector End, float Ha
   while (World.SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_Visibility,
                                    FCollisionShape::MakeCapsule(18.f, HalfHeight), Query))
   {
-    if (!Hit.bStartPenetrating || (!Cast<AAlchemyWall>(Hit.GetActor()) && !Cast<AWallSpike>(Hit.GetActor())))
+    if (!Hit.bStartPenetrating || (!Cast<AAlchemyWall>(Hit.GetActor()) && !Cast<AWallSpike>(Hit.GetActor())
+        && !Cast<AStonePrison>(Hit.GetActor())))
     {
       return true;
     }
@@ -135,7 +137,7 @@ void AAlchemyWall::PlayRiseEffects()
 
 void AAlchemyWall::AbsorbShot(AActor* Shooter)
 {
-  if (bPlatform || !IsValid(Shooter) || !GetOwner() || Shooter->GetOwner()!=GetOwner()) return;
+  if (!bAcceptsCharge || bPlatform || !IsValid(Shooter) || !GetOwner() || Shooter->GetOwner()!=GetOwner()) return;
   // Keep the first attacker through a volley, even if a later ball clips the edge.
   if (!CanCounter(GetOwner())) Attacker = Shooter;
   CounterUntil = GetWorld()->GetTimeSeconds()+3.;

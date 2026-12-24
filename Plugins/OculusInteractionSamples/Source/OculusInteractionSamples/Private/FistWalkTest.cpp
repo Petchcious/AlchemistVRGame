@@ -7,6 +7,27 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGrabPullTest, "Alchemy.Move.GrabPull",
 
 bool FGrabPullTest::RunTest(const FString&)
 {
+  for (int32 Mask=0; Mask<=3; ++Mask)
+  {
+    for (int32 I=0; I<2; ++I)
+    {
+      FGrabPull Grip;
+      const bool Enabled=AllowsFistMovement(Mask,I);
+      FVector Wrist(35,0,-25);
+      auto Frame=[&](float Curl){ return Grip.Update(.02f,Enabled,Curl,Wrist,Wrist); };
+      for (int32 N=0; N<4; ++N) Frame(1.f);
+      Frame(.5f);
+      Wrist.X+=6.;
+      const FVector Strike=Frame(.5f);
+      Wrist.X-=6.;
+      const FVector Return=Frame(.5f);
+      const bool Walk=Mask==3 || (I==0 ? Mask==1 : Mask==2);
+      TestTrue(TEXT("Only the selected movement hand can pull on a punch or recoil"),
+          Grip.IsGripping()==Walk && (Walk ? Strike.X<0. : Strike.IsZero() && Return.IsZero()));
+      Grip.Update(.02f,false,.5f,Wrist,Wrist);
+      TestFalse(TEXT("Turning off movement clears held grip"),Grip.IsGripping());
+    }
+  }
   for (float Rate : {36.f,72.f,120.f})
   {
     const float Dt = 1.f/Rate;

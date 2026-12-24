@@ -2,13 +2,21 @@
 #include "AlchemyBreak.h"
 #include "AlchemyWall.h"
 #include "FireSentry.h"
+#include "FinisherWave.h"
 #include "SnapFireball.h"
 #include "GloveFX.h"
 #include "InventoryComponent.h"
 #include "InventoryItemDefinition.h"
 #include "IsdkSamplePawnClass.h"
 #include "WallSpike.h"
+#include "StonePrison.h"
 #include "Camera/CameraComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/TextRenderComponent.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Kismet/KismetRenderingLibrary.h"
+#include "AssetCompilingManager.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
@@ -16,6 +24,82 @@
 #include "EngineUtils.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombinationTest, "Alchemy.Casting.Combinations",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCombinationTest::RunTest(const FString&)
+{
+  using P=EAlchemyPose;
+  TSet<EAlchemyRecipe> Unique;
+  const P Poses[]={P::None,P::Create,P::Attack,P::Break,P::Point,P::Prison};
+  for (P Left : Poses)
+    for (P Right : Poses)
+    {
+      const auto* Recipe=FAlchemyRecipe::Resolve(Left,Right);
+      TestTrue(TEXT("Order independent"),Recipe==FAlchemyRecipe::Resolve(Right,Left));
+      if (Recipe) Unique.Add(Recipe->Spell);
+      if (Left==P::None || Left==P::Point) TestNull(TEXT("Incomplete and cancel poses never cast"),Recipe);
+    }
+  TestEqual(TEXT("Six distinct formulas"),Unique.Num(),6);
+  const auto* Wave=FAlchemyRecipe::Resolve(P::Attack,P::Create);
+  const auto* Counter=FAlchemyRecipe::Resolve(P::Break,P::Create);
+  for (float Hz : {36.f,72.f,90.f,120.f})
+  {
+    FAlchemyCombination State;
+    auto Sample=[&](const FAlchemyRecipe* Pair,bool Both,bool Moving,float Seconds)
+    {
+      for (int32 I=0; I<FMath::RoundToInt(Hz*Seconds); ++I)
+        State.Update(Pair,Both,Moving,1.f/Hz);
+    };
+    Sample(Wave,true,false,.1f);
+    TestNull(TEXT("First pair needs a short hold"),State.Preview);
+    Sample(Wave,true,false,.1f);
+    TestTrue(TEXT("First pair picked"),State.Preview==Wave);
+    Sample(Counter,true,true,.35f);
+    TestTrue(TEXT("Keep wave while reaching"),State.Preview==Wave);
+    Sample(Counter,true,false,.45f);
+    TestTrue(TEXT("No sticky wave after reach"),State.Preview==Counter);
+    Sample(nullptr,false,false,.2f);
+    TestTrue(TEXT("Brief occlusion allowed"),State.Preview==Counter);
+    Sample(nullptr,false,false,.1f);
+    TestNull(TEXT("Expired tracking grace"),State.Preview);
+    Sample(Wave,true,false,.2f);
+    Sample(Counter,true,false,.2f);
+    Sample(Wave,true,false,.1f);
+    Sample(Counter,true,false,.2f);
+    TestTrue(TEXT("Passing pairs never replace the rings"),State.Preview==Wave);
+    Sample(nullptr,true,false,.2f);
+    TestTrue(TEXT("Rings stay through a sign that fits nothing"),State.Preview==Wave);
+    Sample(Counter,true,false,.35f);
+    TestTrue(TEXT("Held change replaces the rings"),State.Preview==Counter);
+    Sample(nullptr,true,false,.5f);
+    TestNull(TEXT("Lasting mismatch clears"),State.Preview);
+    Sample(FAlchemyRecipe::Resolve(P::Create,P::Create),true,false,.35f);
+    TestNull(TEXT("Open palms after a clap are not a choice yet"),State.Preview);
+
+    // Opening a fist one finger at a time passes point, two and three fingers.
+    FSteadySign Sign;
+    const auto See=[&](P Pose,float Seconds)
+    {
+      int32 Changes=0;
+      for (int32 I=0; I<FMath::RoundToInt(Hz*Seconds); ++I)
+      {
+        const P Before=Sign.Pose;
+        Sign.Update(Pose,true,1.f/Hz);
+        Changes+=Before!=Sign.Pose;
+      }
+      return Changes;
+    };
+    See(P::Break,.2f);
+    int32 Changes=See(P::Point,.08f)+See(P::Attack,.08f)+See(P::None,.06f)+See(P::Prison,.08f)+See(P::Create,.25f);
+    TestTrue(TEXT("Fist to palm changes the ring once"),Changes==1 && Sign.Pose==P::Create);
+    Changes=0;
+    for (int32 I=0; I<Hz; ++I) { Sign.Update(I%2 ? P::Prison : P::Create,true,1.f/Hz); Changes+=Sign.Pose!=P::Create; }
+    TestEqual(TEXT("Jitter between two signs shows one ring"),Changes,0);
+  }
+  return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRingTest, "Alchemy.Inventory.Rings",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -65,6 +149,11 @@ bool FRingTest::RunTest(const FString&)
   TestTrue(TEXT("Fist"),Player->ReadPose(FVector4(.6,.5,.6,.54))==Pose::Break);
   TestTrue(TEXT("Index alone"),Player->ReadPose(FVector4(1,.5,.5,.5))==Pose::Point);
   TestTrue(TEXT("Unknown pose is not a point"),Player->ReadPose(FVector4(.8,.8,.8,.8))==Pose::None);
+  const FVector4 Loose(1.,1.,.95,.69); // Little finger between three fingers and palm.
+  TestTrue(TEXT("Finger on the limit keeps the held sign"),Player->ReadPose(Loose,Pose::Create)==Pose::Create &&
+      Player->ReadPose(Loose,Pose::Prison)==Pose::Prison);
+  TestTrue(TEXT("Clear sign beats the held one"),Player->ReadPose(FVector4(.6,.5,.6,.54),Pose::Create)==Pose::Break &&
+      Player->ReadPose(FVector4(1.2,1.3,1.1,.9),Pose::Break)==Pose::Create);
   TestTrue(TEXT("Unlock and cancel cues loaded"),Player->CircleEquipSound && Player->CircleFizzleSound);
   const auto Hand=[](FVector P,Pose Type){ return Input{true,P,P,P,P,Type}; };
   const auto Step=[&](Input Left,Input Right,float Dt=.06f)
@@ -72,113 +161,133 @@ bool FRingTest::RunTest(const FString&)
     Input Pair[] = {Left,Right};
     Player->ProcessCasting(Pair,Dt);
   };
+  const auto Settle=[&](Input Left,Input Right,float Seconds=.6f)
+  {
+    for (int32 I=0; I<FMath::RoundToInt(Seconds*50.f); ++I) Step(Left,Right,.02f);
+  };
   const Input Together=Hand(FVector(30,0,120),Pose::Create);
   const Input Idle=Hand(FVector(20,60,110),Pose::None);
   const Input Open=Hand(FVector(90,0,1),Pose::Create);
   const auto Clap=[&](){ Step(Together,Together); Step(Idle,Hand(FVector(40,-20,90),Pose::None)); };
   Step(Idle,Open);
   TestEqual(TEXT("Touch without clap"),Count(AAlchemyWall::StaticClass()),0);
-  Clap();
-  Step(Hand(FVector(40,30,100),Pose::Break),Hand(FVector(40,-30,100),Pose::Attack));
-  TestTrue(TEXT("Red fist, violet two fingers"),Color(0).R>.95 && Color(0).B<.1 && Color(1).B>.95 && Color(1).R>.5);
-  Step(Idle,Open);
-  TestTrue(TEXT("Open palm blue"),Color(1).B>.95 && Color(1).R<.1);
-  TestEqual(TEXT("Wait for second palm"),Count(AAlchemyWall::StaticClass()),0);
-  Step(Idle,Open,.1f);
-  TestEqual(TEXT("One palm creates one wall"),Count(AAlchemyWall::StaticClass()),1);
-  for (TActorIterator<AAlchemyWall> It(World); It; ++It)
+  using R=EAlchemyRecipe;
+  const auto Ready=[&](R Spell)
   {
-    auto* Wall=*It;
-    TestTrue(TEXT("Regular wall"),Wall->GetActorScale3D().Equals(FVector::OneVector));
-    Wall->Tick(.4f);
-    FHitResult Face;
-    if (TestTrue(TEXT("Reach front face"),World->LineTraceSingleByChannel(Face,FVector(0,0,110),
-        FVector(300,0,110),ECC_Visibility,FCollisionQueryParams(NAME_None,false,Player))))
-    {
-      const Input Fist=Hand(Face.ImpactPoint,Pose::Break);
-      Step(Fist,Idle);
-      TestFalse(TEXT("No repeat on old clap"),Wall->IsActorBeingDestroyed());
-      Clap();
-      Step(Fist,Idle);
-      TestTrue(TEXT("Left fist shatters wall"),Wall->IsActorBeingDestroyed());
-    }
-    break;
-  }
+    return Player->Combination.Preview && Player->Combination.Preview->Spell==Spell;
+  };
+  const Input Select=Hand(FVector(45,-25,115),Pose::Attack);
+  const Input WallPalm=Hand(FVector(45,-63,115),Pose::Create);
+  const Input DownL=Hand(FVector(45,-25,100),Pose::Create);
+  const Input DownR=Hand(FVector(45,25,100),Pose::Create);
+  const Input FistL=Hand(DownL.Palm,Pose::Break), FistR=Hand(DownR.Palm,Pose::Break);
+  const Input Point=Hand(DownR.Palm,Pose::Point);
   Clap();
-  Step(Open,Idle);
-  Step(Open,Hand(FVector(90,40,1),Pose::Create));
-  TestEqual(TEXT("One wide wall"),Count(AAlchemyWall::StaticClass()),1);
-  TestTrue(TEXT("Gold on both hands"),Color(0).R>.95 && Color(0).G>.5 && Color(0).Equals(Color(1)));
+  Step(Idle,Open,.5f);
+  TestTrue(TEXT("One hand alone cannot cast"),Player->bWallReady && !Player->Combination.Preview);
+  Settle(FistR,Select,.4f);
+  TestTrue(TEXT("Unmatched pair only shows individual signs"),Color(0).R>.95 && Color(1).B>.95 &&
+      !Player->CastLinks[0]->IsVisible() && !Player->Combination.Preview);
+  Settle(Select,DownR,.1f);
+  TestFalse(TEXT("Short transition ignored"),Ready(R::StoneWave));
+  Settle(Select,DownR,.3f);
+  TestTrue(TEXT("Stable pair shows energy and outer rings"),Ready(R::StoneWave) &&
+      Player->CastLinks[0]->IsVisible() && Player->CastLinks[1]->IsVisible() &&
+      Player->CastRings[2]->IsVisible() && Color(2).Equals(Color(3)) && Color(2).B>.95);
+  TestTrue(TEXT("Wave label matches recipe"),Player->RecipeLabel->IsVisible() &&
+      Player->RecipeLabel->Text.ToString()==TEXT("STONE WAVE"));
+  Settle(DownL,FistR,.3f);
+  TestTrue(TEXT("Hand shows its new sign before the recipe changes"),Color(1).R>.95 && Ready(R::StoneWave));
+  Settle(DownL,FistR,.3f);
+  TestTrue(TEXT("New pair replaces wave without clap"),Ready(R::CounterWall));
+  Settle(FistL,DownR);
+  TestTrue(TEXT("Mirrored counter"),Ready(R::CounterWall));
+  Step({},DownR,.26f);
+  TestTrue(TEXT("Lost hand clears pair and links"),!Player->Combination.Preview && !Player->CastLinks[0]->IsVisible());
+  Settle(DownL,DownR);
+  Step(DownL,Point,.1f);
+  TestTrue(TEXT("Passing point keeps the recipe"),Ready(R::GreatWall) && Player->CastLinks[0]->IsVisible());
+  Step(DownL,DownR,.02f);
+  Step(DownL,Point,.14f);
+  const double StartSize=Player->CastRings[0]->GetComponentScale().X;
+  Step(DownL,Point,.14f);
+  TestTrue(TEXT("Cancel shrinks white ring"),Color(0).Equals(FLinearColor::White) &&
+      Player->CastRings[0]->GetComponentScale().X<StartSize);
+  Step(DownL,Point,.08f);
+  TestTrue(TEXT("Cancel clears effects and releases walking"),!Player->bWallReady && !Player->CastRings[0]->IsVisible()
+      && !Player->CastLinks[0]->IsVisible() && Player->Gloves->CountPuffs()>0);
+  Clap();
+  Settle(DownL,DownR,.3f);
+  TestNull(TEXT("Clap alone does not flash the great wall"),Player->Combination.Preview);
+  Settle(DownL,DownR);
+  Step(DownL,Hand(FVector(90,0,18),Pose::Create),.04f);
+  TestTrue(TEXT("Preview on floor before contact"),Ready(R::GreatWall) && Player->TouchPreview->IsVisible());
+  Step(DownL,Hand(Open.Palm,Pose::Break),.04f);
+  TestEqual(TEXT("Reach closes to a fist but keeps wide wall"),Count(AAlchemyWall::StaticClass()),1);
   for (TActorIterator<AAlchemyWall> It(World); It; ++It)
   {
     TestTrue(TEXT("Double width"),It->GetActorScale3D().X==2.);
     It->Destroy();
   }
+  TestFalse(TEXT("Release clears ground preview"),Player->TouchPreview->IsVisible());
   Clap();
-  Step(Idle,Hand(Open.Palm,Pose::Break));
-  TestEqual(TEXT("Scenery cracks"),Count(AAlchemyBreak::StaticClass()),2);
-  TestTrue(TEXT("Floor survives"),Floor->IsQueryCollisionEnabled());
-  const Input Select=Hand(FVector(45,-25,115),Pose::Attack);
-  const Input WallPalm=Hand(FVector(45,-63,115),Pose::Create);
-  Input DownL=Hand(FVector(45,-25,100),Pose::Create);
-  Input DownR=Hand(FVector(45,25,100),Pose::Create);
-  DownL.PalmNormal=DownR.PalmNormal=-FVector::UpVector;
-  const Input Point=Hand(DownR.Palm,Pose::Point);
-  Clap();
-  Step(Select,Idle,.21f);
-  Step(Select,Point,.11f);
-  Step(Select,{},.05f);
-  Step(Select,Point,.1f);
-  TestTrue(TEXT("Tracking gap interrupts unlock"),Player->LockedPower==Pose::Attack);
-  Step(Select,Point,.06f);
-  TestTrue(TEXT("Unlock stays armed with white rings"),Player->bWallReady && Player->LockedPower==Pose::None &&
-      Color(0).Equals(FLinearColor::White) && Color(1).Equals(Color(0)));
-  Step(Select,Idle,.25f);
-  TestTrue(TEXT("Old selection cannot relock itself"),Player->LockedPower==Pose::None);
-  Step(Select,Hand(DownR.Palm,Pose::Break),.21f);
-  TestTrue(TEXT("Reselect red without clap"),Player->LockedPower==Pose::Break);
-  Step(Hand(DownL.Palm,Pose::Point),Open,.16f);
-  const double StartSize=Player->CastRings[0]->GetComponentScale().X;
-  Step(Hand(DownL.Palm,Pose::Point),Open,.2f);
-  TestTrue(TEXT("Shrinking during cancel"),Player->CastRings[0]->GetComponentScale().X<StartSize);
-  Step(Hand(DownL.Palm,Pose::Point),Open,.1f);
-  TestTrue(TEXT("Cancel clears rings and releases movement"),!Player->bWallReady &&
-      !Player->CastRings[0]->IsVisible() && !Player->CastRings[1]->IsVisible());
-  TestTrue(TEXT("Cancel sparks"),Player->Gloves->CountPuffs()>0);
-  TestEqual(TEXT("No red cast during point"),Count(AAlchemyBreak::StaticClass()),2);
-  Clap();
-  Step(Open,Idle);
-  Step(Open,Point,.16f);
-  Step(Open,Idle,.4f);
-  TestTrue(TEXT("Unlock clears buffered floor touch"),Player->FirstPalm==INDEX_NONE && Player->bWallReady);
-  Step(Idle,Point,.46f);
-  TestFalse(TEXT("Right cancels without a lock"),Player->bWallReady);
-  TestEqual(TEXT("No accidental cover"),Count(AAlchemyWall::StaticClass()),0);
-  Clap();
-  Step(DownL,DownR,.26f);
-  Step(Idle,Point,.46f);
-  TestFalse(TEXT("Cancel gold"),Player->bWallReady);
-  Clap();
-  Step(DownL,DownR,.26f);
-  TestTrue(TEXT("Two palms lock gold"),Player->LockedPower==Pose::GreatWall && Color(0).Equals(Color(1)));
-  Step({},Open);
-  TestEqual(TEXT("Single palm releases gold"),Count(AAlchemyWall::StaticClass()),1);
+  Settle(FistL,DownR);
+  Step({},Open,.1f);
+  TestEqual(TEXT("Short tracking loss still allows counter wall"),Count(AAlchemyWall::StaticClass()),1);
   for (TActorIterator<AAlchemyWall> It(World); It; ++It)
   {
-    TestTrue(TEXT("Locked double width"),It->GetActorScale3D().X==2.);
+    TestTrue(TEXT("Regular cover footprint"),It->GetActorScale3D().Equals(FVector::OneVector));
     It->Destroy();
   }
-  Clap();
-  Step(Idle,DownR,.36f);
-  TestTrue(TEXT("Right locks blue"),Player->LockedPower==Pose::Create);
-  Step(Hand(Open.Palm,Pose::Break),Idle);
-  TestEqual(TEXT("Left fist casts blue"),Count(AAlchemyWall::StaticClass()),1);
-  for (TActorIterator<AAlchemyWall> It(World); It; ++It) It->Destroy();
-  Clap();
-  Step(Hand(DownL.Palm,Pose::Break),Idle,.21f);
-  TestTrue(TEXT("Left locks red"),Player->LockedPower==Pose::Break);
-  Step({},Open);
-  TestEqual(TEXT("Right palm breaks scenery"),Count(AAlchemyBreak::StaticClass()),3);
+  TestTrue(TEXT("Floor survives"),Floor->IsQueryCollisionEnabled());
+  const Pose Three=Player->ReadPose(FVector4(1.1,1.1,1.,.48));
+  TestTrue(TEXT("Index middle ring selects prison"),Three==Pose::Prison);
+  for (int32 Mode=0; Mode<4; ++Mode)
+  {
+    auto* Victim=World->SpawnActor<AFireSentry>(FVector(500,0,135),FRotator::ZeroRotator);
+    Clap();
+    const Input Bind=Hand(Select.Palm,Three);
+    Settle(Bind,DownR);
+    TestTrue(TEXT("Green prison pair"),Ready(R::StonePrison) && Color(2).G>.95);
+    Step(Bind,Open);
+    TestEqual(TEXT("One travelling wave"),Count(AWallSpike::StaticClass()),1);
+    TestFalse(TEXT("Capture waits for wave"),Victim->IsImprisoned());
+    for (TActorIterator<AWallSpike> It(World); It; ++It) It->Tick(1.f);
+    auto* Cage=Victim->GetPrison();
+    if (!TestNotNull(TEXT("Captured at feet"),Cage)) break;
+    Cage->Tick(.45f);
+    Victim->Rush();
+    const float Delay=Victim->UntilShot;
+    Victim->Tick(.2f);
+    TestTrue(TEXT("No rush or firing countdown in prison"),!Victim->IsRushing() && Victim->UntilShot==Delay);
+    FHitResult Shell;
+    TestTrue(TEXT("Solid shell"),World->LineTraceSingleByChannel(Shell,FVector(360,0,95),
+        FVector(500,0,95),ECC_Visibility) && Shell.GetActor()==Cage);
+    if (Mode==0)
+    {
+      Cage->Tick(12.f);
+      Victim->Rush();
+      TestTrue(TEXT("Expiry releases without defeat"),!Victim->IsImprisoned() && Victim->IsRushing());
+    }
+    else if (Mode==1)
+    {
+      for (int32 I=0; I<6; ++I)
+        Step(Idle,Hand(FVector(426+I*5,0,100),Pose::Break),.02f);
+      TestTrue(TEXT("Unarmed punch frees and launches"),Victim->IsDefeated() && Victim->StoneStop>0.f);
+      Victim->Tick(.15f);
+      TestTrue(TEXT("Prison punch enables wall pin"),Victim->SlamWindow>0.f);
+    }
+    else
+    {
+      const FVector From(350,0,Mode==2 ? 100 : 160);
+      auto* Shot=World->SpawnActor<ASnapFireball>(From,FRotator::ZeroRotator);
+      Shot->EnableSnapArc();
+      Shot->Tick(.1f);
+      TestTrue(TEXT("Shell or head snap explodes prison"),Victim->IsDefeated() && Shot->IsActorBeingDestroyed());
+    }
+    TestTrue(TEXT("No lingering prison"),!Victim->IsImprisoned() && !IsValid(Cage));
+    Victim->Destroy();
+  }
   auto* Side=World->SpawnActor<AActor>();
   auto* Surface=NewObject<UStaticMeshComponent>(Side);
   Side->SetRootComponent(Surface);
@@ -188,24 +297,16 @@ bool FRingTest::RunTest(const FString&)
   Surface->RegisterComponent();
   auto* WallTarget=World->SpawnActor<AFireSentry>(FVector(600,150,135),FRotator::ZeroRotator);
   Clap();
-  Step(Select,Idle,.12f);
-  TestTrue(TEXT("Preview alone is not a lock"),Player->LockedPower==Pose::None);
-  Step(Select,Idle,.09f);
-  TestTrue(TEXT("Left selects violet for both"),Player->LockedPower==Pose::Attack && Player->SelectorHand==0 && Color(0).Equals(Color(1)));
-  Step({},Idle,.12f);
-  Step(Idle,DownR,.4f);
-  TestTrue(TEXT("Palm does not replace violet"),Player->LockedPower==Pose::Attack);
+  Settle(Select,DownR);
   Clap();
-  Clap();
-  TestTrue(TEXT("Repeated claps refresh the lock"),Player->bWallReady && Player->LockedPower==Pose::Attack);
-  Step(Hand(Select.Palm,Pose::Break),Idle);
-  TestTrue(TEXT("Fist stays violet"),Color(0).B>.95 && Color(0).R>.5);
+  TestTrue(TEXT("Clapping again clears recipe and stays armed"),Player->bWallReady && !Player->Combination.Preview);
+  Settle(Select,DownR);
   const int32 Breaks=Count(AAlchemyBreak::StaticClass());
   Step(Select,WallPalm,.014f);
   TestTrue(TEXT("Right palm casts left-selected attack immediately"),Count(AWallSpike::StaticClass())>0);
   TestEqual(TEXT("No cover instead of attack"),Count(AAlchemyWall::StaticClass()),0);
   TestEqual(TEXT("No dismantling"),Count(AAlchemyBreak::StaticClass()),Breaks);
-  TestTrue(TEXT("Cast spent once"),!Player->bWallReady && Player->LockedPower==Pose::None);
+  TestTrue(TEXT("Cast spent once"),!Player->bWallReady && !Player->Combination.Preview);
   for (TActorIterator<AWallSpike> It(World); It; ++It) It->Tick(1.f);
   TestTrue(TEXT("Wall wave reaches target"),WallTarget->IsDefeated());
   for (TActorIterator<AWallSpike> It(World); It; ++It) It->Destroy();
@@ -217,7 +318,8 @@ bool FRingTest::RunTest(const FString&)
   auto* Runner = World->SpawnActor<AFireSentry>(FVector(460,120,135),FRotator::ZeroRotator,Owned);
   Player->Sentries = {Shooter,Runner};
   Clap();
-  Step(Idle,WallPalm);
+  Settle(FistL,DownR);
+  Step(FistL,WallPalm);
   TestEqual(TEXT("Side cover"),Count(AAlchemyWall::StaticClass()),1);
   for (TActorIterator<AAlchemyWall> It(World); It; ++It)
   {
@@ -241,9 +343,9 @@ bool FRingTest::RunTest(const FString&)
     Runner->AdvanceRush(AimAtPlayer-Runner->GetActorLocation(),.02f);
   TestTrue(TEXT("Runner closes distance on the floor"),Runner->GetActorLocation().X<370.);
   Runner->SetActorLocation(FVector(350,0,135)); // Within capsule radius of the wall probe.
-  Step(Select,Idle,.21f);
-  TestTrue(TEXT("Free attack lock after counter"),Player->LockedPower==Pose::Attack);
-  Step(Hand(WallPalm.Palm,Pose::Break),Idle);
+  Settle(Select,DownR);
+  TestTrue(TEXT("Paired wave after counter needs no new clap"),Ready(R::StoneWave));
+  Step(Hand(WallPalm.Palm,Pose::Break),DownR,.03f);
   for (int32 I=0; I<35; ++I)
     for (TActorIterator<AWallSpike> It(World); It; ++It) It->Tick(.02f);
   TestTrue(TEXT("Runner stays targetable"),Runner->IsAirborne() && !Runner->IsDefeated());
@@ -260,24 +362,97 @@ bool FRingTest::RunTest(const FString&)
   Shooter->Destroy();
   Runner->Destroy();
   Side->Destroy();
-  Clap();
-  Step(Idle,Select,.21f);
-  TestTrue(TEXT("Right hand locks"),Player->LockedPower==Pose::Attack && Player->SelectorHand==1);
-  Step({}, {},4.1f);
-  TestTrue(TEXT("Timeout releases attack lock"),Player->LockedPower==Pose::None);
   auto* Enemy=World->SpawnActor<AFireSentry>(FVector(600,0,135),FRotator::ZeroRotator);
   Clap();
-  Step(Idle,Hand(Open.Palm,Pose::Attack));
+  Settle(DownL,Select);
+  Step(DownL,Hand(Open.Palm,Pose::Attack));
   TestTrue(TEXT("Two finger cast"),Count(AWallSpike::StaticClass())>0);
   for (TActorIterator<AWallSpike> It(World); It; ++It) It->Tick(1.f);
   TestTrue(TEXT("Pillars hit"),Enemy->IsDefeated());
   TestEqual(TEXT("Pillars never make cover wall"),Count(AAlchemyWall::StaticClass()),0);
+  for (TActorIterator<AWallSpike> It(World); It; ++It) It->Destroy();
+  Enemy->Destroy();
+  auto* NearEnemy=World->SpawnActor<AFireSentry>(FVector(360,0,135),FRotator::ZeroRotator);
+  auto* FarEnemy=World->SpawnActor<AFireSentry>(FVector(800,0,135),FRotator::ZeroRotator);
   Clap();
-  Step({}, {},4.1f);
+  Settle(FistL,FistR);
+  Step(FistL,Hand(Open.Palm,Pose::Break));
+  TestEqual(TEXT("One shockwave"),Count(AFinisherWave::StaticClass()),1);
+  for (TActorIterator<AFinisherWave> It(World); It; ++It) It->Tick(.8f);
+  TestTrue(TEXT("Quake has local range"),NearEnemy->IsDefeated() && !FarEnemy->IsDefeated());
+  NearEnemy->Destroy();
+  FarEnemy->Destroy();
+  auto* ForestTarget=World->SpawnActor<AFireSentry>(FVector(500,0,135),FRotator::ZeroRotator);
+  Clap();
+  const Input VRight=Hand(DownR.Palm,Pose::Attack);
+  Settle(Select,VRight);
+  Step(Select,Hand(Open.Palm,Pose::Attack));
+  TestEqual(TEXT("Nine forest sites"),Count(AWallSpike::StaticClass()),9);
+  for (TActorIterator<AWallSpike> It(World); It; ++It)
+  {
+    It->Tick(.9f);
+    TestTrue(TEXT("Thorns have solid collision"),It->IsSolid());
+  }
+  TestTrue(TEXT("Forest reaches target"),ForestTarget->IsDefeated());
+  auto* Shot=World->SpawnActor<ASnapFireball>(FVector(200,0,60),FRotator::ZeroRotator);
+  Shot->EnableSnapArc();
+  Shot->Tick(.15f);
+  TestEqual(TEXT("One thorn explodes on snap"),Count(AWallSpike::StaticClass()),8);
+  for (int32 I=0; I<5; ++I)
+    for (TActorIterator<AWallSpike> It(World); It; ++It) It->Tick(.18f);
+  TestEqual(TEXT("Chain clears entire forest"),Count(AWallSpike::StaticClass()),0);
+  Clap();
+  Step({}, {},5.1f);
   TestFalse(TEXT("Timeout unlocks locomotion"),Player->bWallReady);
   Player->bPouchOpen=true;
   Clap();
   TestFalse(TEXT("Pouch prevents clap"),Player->bWallReady);
+  if (FParse::Param(FCommandLine::Get(),TEXT("RecipeCapture")) && FApp::CanEverRender())
+  {
+    Player->bPouchOpen=false;
+    Clap();
+    Settle(Select,DownR);
+    // An automation scene capture has no local player view owner.
+    for (auto& Part : Player->CastRings) Part->SetOnlyOwnerSee(false);
+    for (auto& Part : Player->CastLinks) Part->SetOnlyOwnerSee(false);
+    Player->RecipeLabel->SetOnlyOwnerSee(false);
+    auto* Sun=NewObject<UDirectionalLightComponent>(Ground);
+    Sun->SetWorldRotation(FRotator(-50,0,0));
+    Sun->SetIntensity(2.f);
+    Sun->SetCastShadows(false);
+    Sun->RegisterComponent();
+    for (auto& Part : Player->CastRings) Part->GetMaterial(0)->EnsureIsComplete();
+    for (auto& Part : Player->CastLinks) Part->GetMaterial(0)->EnsureIsComplete();
+    Player->RecipeLabel->GetMaterial(0)->EnsureIsComplete();
+    FAssetCompilingManager::Get().FinishAllCompilation();
+    auto* Inspect=NewObject<USceneCaptureComponent2D>(Player);
+    Inspect->bCaptureEveryFrame=false;
+    Inspect->PrimitiveRenderMode=ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+    for (auto& Part : Player->CastRings) Inspect->ShowOnlyComponent(Part.Get());
+    for (auto& Part : Player->CastLinks) Inspect->ShowOnlyComponent(Part.Get());
+    Inspect->ShowOnlyComponent(Player->RecipeLabel.Get());
+    Inspect->bCaptureOnMovement=false;
+    Inspect->CaptureSource=ESceneCaptureSource::SCS_FinalColorLDR;
+    Inspect->FOVAngle=83.f;
+    Inspect->TextureTarget=UKismetRenderingLibrary::CreateRenderTarget2D(World,960,540,RTF_RGBA8);
+    Inspect->RegisterComponent();
+    const FVector Eye=View->GetComponentLocation();
+    AddInfo(FString::Printf(TEXT("Preview camera %s rings %s / %s"),*Eye.ToString(),
+        *Player->CastRings[0]->GetComponentLocation().ToString(),*Player->CastRings[1]->GetComponentLocation().ToString()));
+    Inspect->SetWorldLocationAndRotation(Eye,((Select.Palm+DownR.Palm)*.5-Eye).Rotation());
+    // Allow the editor to finalize the material proxies before reading the frame.
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([World,Inspect,Frame=0]() mutable
+    {
+      World->SendAllEndOfFrameUpdates();
+      if (++Frame<20) return false;
+      Inspect->CaptureScene();
+      UKismetRenderingLibrary::ExportRenderTarget(World,Inspect->TextureTarget,FPaths::ProjectSavedDir(),TEXT("Combination.png"));
+      GEngine->DestroyWorldContext(World);
+      World->DestroyWorld(false);
+      return true;
+    }));
+    return true;
+  }
   GEngine->DestroyWorldContext(World);
   World->DestroyWorld(false);
   return true;

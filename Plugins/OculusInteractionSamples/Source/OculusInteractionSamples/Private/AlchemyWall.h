@@ -19,6 +19,7 @@ class AAlchemyWall : public AActor
   virtual void Tick(float DeltaSeconds) override;
   bool IsFullyRaised() const { return Age >= GrowthDuration; }
   void AbsorbShot(AActor* Shooter);
+  void DisableCounter() { bAcceptsCharge=false; }
   bool CanCounter(const AActor* Player) const;
   FVector CounterTarget() const;
   void Shatter(const FHitResult& Hit, FVector PunchVelocity = FVector::ZeroVector);
@@ -55,4 +56,5 @@ class AAlchemyWall : public AActor
   double CounterUntil = 0.;
   float Age = 0.0f;
   bool bPlatform = false;
+  bool bAcceptsCharge = true;
 };

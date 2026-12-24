@@ -1,6 +1,7 @@
 #include "SnapFireball.h"
 #include "AlchemyWall.h"
 #include "WallSpike.h"
+#include "StonePrison.h"
 #include "FireSentry.h"
 #include "FinisherWave.h"
 #include "GroundFire.h"
@@ -468,6 +469,25 @@ void ASnapFireball::Tick(float DeltaSeconds)
   if (GetWorld()->SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_Visibility,
                                        FCollisionShape::MakeSphere(6.0f * Power), Query))
   {
+    // A snap on the exposed head counts as a hit on the same prison.
+    auto* Captive=Cast<AFireSentry>(Hit.GetActor());
+    auto* Cage=Captive ? Captive->GetPrison() : Cast<AStonePrison>(Hit.GetActor());
+    if (Cage && bSnapArc && !bHostile)
+    {
+      Cage->Shatter(Hit);
+      if (!DetonateSulfur(*this,Hit.ImpactPoint,45.f))
+      {
+        if (bPaired)
+        {
+          BeginFinish(Hit.ImpactPoint,Hit.ImpactPoint-GetActorForwardVector()*12.);
+          return;
+        }
+        PlayExplosion(*this,Hit,this);
+        ATunnelMood::Shake(*GetWorld(),Hit.ImpactPoint,.8f);
+      }
+      Destroy();
+      return;
+    }
     if (!bHostile && DetonateSulfur(*this, Hit.ImpactPoint, 45.f))
     {
       if (auto* Spike = Cast<AWallSpike>(Hit.GetActor()); bSnapArc && Spike) Spike->Shatter(Hit, true);

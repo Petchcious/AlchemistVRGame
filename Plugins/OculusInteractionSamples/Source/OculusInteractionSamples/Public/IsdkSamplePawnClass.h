@@ -24,6 +24,7 @@
 #include "GameFramework/Pawn.h"
 #include "Tools/IsdkConsoleParser.h"
 #include "FistWalk.h"
+#include "AlchemyRecipe.h"
 #include "ThrowTracker.h"
 
 #include "IsdkSamplePawnClass.generated.h"
@@ -133,17 +134,18 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   bool bWallReady = false;
   friend class FRingTest;
   float ComboTime = 0.f;
-  float ComboHold[2] = {};
-  enum class ECastPose : uint8 { None, Create, Attack, Break, GreatWall, Point };
+  float ComboHold = 0.f;
+  using ECastPose = EAlchemyPose;
   struct FCastHand
   {
     bool Tracked = false;
     FVector Palm = FVector::ZeroVector, Index = FVector::ZeroVector, Middle = FVector::ZeroVector;
     FVector Knuckle = FVector::ZeroVector;
     ECastPose Pose = ECastPose::None;
-    FVector PalmNormal = FVector::ZeroVector;
   };
-  static ECastPose ReadPose(const FVector4& Fingers);
+  // The sign a hand already holds gets looser limits, so a finger resting on a limit cannot flicker.
+  static ECastPose ReadPose(const FVector4& Fingers, ECastPose Held = ECastPose::None);
+  FSteadySign Signs[2];
   struct FPunchMotion
   {
     FVector Previous = FVector::ZeroVector;
@@ -158,24 +160,25 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   friend class FWallPunchTest;
   void ProcessCasting(const FCastHand (&Hands)[2], float Dt);
   void InitCastRings();
-  void ShowCast(int32 Side, ECastPose Pose, FVector Palm, FVector Eye);
+  void ShowCombination(const FCastHand (&Hands)[2], FVector Eye, bool bCancel);
+  bool ExecuteRecipe(const FAlchemyRecipe& Recipe, const FHitResult& Hit, FVector Eye, FVector Look);
   void EndCast();
   bool RaiseCover(const FHitResult& Hit, bool bWide);
   UPROPERTY(Transient)
   TArray<TObjectPtr<UStaticMeshComponent>> CastRings;
-  ECastPose CastCandidate[2] = {};
-  float PoseAge[2] = {};
-  float CastTime = 0.f, FeedbackTime = 0.f, PairTime = 0.f;
-  ECastPose LockedPower = ECastPose::None;
-  int32 SelectorHand = INDEX_NONE; // Only used to protect the selector from accidental snap cancellation.
-  float PalmHold[2] = {}, GoldHold = 0.f;
-  float LockFlash = 0.f;
+  UPROPERTY(Transient)
+  TArray<TObjectPtr<UStaticMeshComponent>> CastLinks;
+  UPROPERTY(Transient)
+  TObjectPtr<class UTextRenderComponent> RecipeLabel;
+  UPROPERTY(Transient)
+  TObjectPtr<UStaticMeshComponent> TouchPreview;
+  FAlchemyCombination Combination;
+  const FAlchemyRecipe* DisplayedRecipe = nullptr;
+  FVector PreviousPalmsCast[2] = {};
+  bool bSampledPalm[2] = {};
+  float CastTime = 0.f, RecipePulse = 0.f, ReachTime = 0.f;
   float PointHold[2] = {};
-  ECastPose RestingPose[2] = {};
   bool bWaitPointRelease[2] = {};
-  void ResetSelection();
-  int32 FirstPalm = INDEX_NONE;
-  FHitResult FirstFloor;
 
   UPROPERTY(Transient)
   TObjectPtr<class UVRMannequin> Body;
