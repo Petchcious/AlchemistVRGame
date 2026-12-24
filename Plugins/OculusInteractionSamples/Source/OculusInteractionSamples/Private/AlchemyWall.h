@@ -18,14 +18,19 @@ class AAlchemyWall : public AActor
   virtual void BeginPlay() override;
   virtual void Tick(float DeltaSeconds) override;
   bool IsFullyRaised() const { return Age >= GrowthDuration; }
-  void Shatter(const FHitResult& Hit);
+  void AbsorbShot(AActor* Shooter);
+  bool CanCounter(const AActor* Player) const;
+  FVector CounterTarget() const;
+  void Shatter(const FHitResult& Hit, FVector PunchVelocity = FVector::ZeroVector);
   static AActor* CreateDebris(UWorld& World, FVector Impact);
   static void ThrowFragment(AActor& Debris, const FHitResult& Hit, FQuat Rotation,
-                            FVector Position, FVector Cell, bool bHeavy);
+                            FVector Position, FVector Cell, bool bHeavy, FVector PunchVelocity = FVector::ZeroVector);
   void MarkPlatform() { bPlatform = true; }
   bool IsPlatform() const { return bPlatform; }
 
  private:
+  friend class AAlchemyBreak;
+  TWeakObjectPtr<class AAlchemyBreak> PendingPunch;
   void PlayRiseEffects();
   static constexpr float GrowthDuration = 0.38f;
 
@@ -44,6 +49,10 @@ class AAlchemyWall : public AActor
   UPROPERTY()
   TObjectPtr<UStaticMeshComponent> Stone;
 
+  UPROPERTY()
+  TObjectPtr<UStaticMeshComponent> CounterRing;
+  TWeakObjectPtr<AActor> Attacker;
+  double CounterUntil = 0.;
   float Age = 0.0f;
   bool bPlatform = false;
 };

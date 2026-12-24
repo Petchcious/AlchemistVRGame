@@ -57,22 +57,23 @@ AWallSpike* AWallSpike::CastFrom(AActor& Caster, const FHitResult& Surface, FVec
   const FVector Origin = Surface.ImpactPoint;
   const FVector Along = FVector::VectorPlaneProject(Look.GetSafeNormal2D(),N).GetSafeNormal2D();
   FCollisionQueryParams Probe(SCENE_QUERY_STAT(WallPulse), false, &Caster);
-  // The capsule covers the floor under the target. Ignore it only during path planning.
-  if (bGround)
-    for (TActorIterator<AFireSentry> It(World); It; ++It) Probe.AddIgnoredActor(*It);
+  // The runner can overlap the side-wall probe. Only ignore capsules when planning the path.
+  for (TActorIterator<AFireSentry> It(World); It; ++It)
+    if (bGround || It->IsRushing()) Probe.AddIgnoredActor(*It);
+  AFireSentry* TargetEnemy = nullptr;
   TArray<FVector> BestPath;
   FVector BestTip = FVector::ZeroVector;
   double Best = TNumericLimits<double>::Max();
   for (TActorIterator<AFireSentry> It(World); It; ++It)
   {
-    if (It->IsDefeated()) continue;
+    if (It->IsDefeated() || It->IsAirborne()) continue;
     const FVector Chest = It->GetActorLocation() - FVector::UpVector * 17.;
     const double Depth = FVector::DotProduct(Chest-Origin,ProbeAxis);
     FVector Run = Chest-Origin-ProbeAxis*Depth;
     if (bGround) Run.Z = Depth-118.;
-    else if (Depth < 55. || Depth > 850.) continue;
+    else if (Depth < (It->IsRushing() ? 40. : 55.) || Depth > 850.) continue;
     if (Run.Size2D() < 90. || Run.Size() > 1250.) continue;
-    const double Score = Run.Size() + Depth*.45 - 450.*FVector::DotProduct(Along,Run.GetSafeNormal2D());
+    const double Score = (It->IsRushing() ? -2500. : 0.) + Run.Size() + Depth*.45 - 450.*FVector::DotProduct(Along,Run.GetSafeNormal2D());
     if (Score >= Best) continue;
 
     // Sample the actual surface across module seams and recessed alcoves.
@@ -97,6 +98,7 @@ AWallSpike* AWallSpike::CastFrom(AActor& Caster, const FHitResult& Surface, FVec
     FHitResult Block;
     if (World->LineTraceSingleByChannel(Block,Base+Axis*5.,Chest,ECC_Visibility,Probe)
         && !Cast<AFireSentry>(Block.GetActor())) continue;
+    TargetEnemy = *It;
     Best = Score;
     BestPath = MoveTemp(Points);
     BestTip = Chest;
@@ -109,6 +111,7 @@ AWallSpike* AWallSpike::CastFrom(AActor& Caster, const FHitResult& Surface, FVec
   Wave->Normal = N;
   Wave->Path = MoveTemp(BestPath);
   Wave->Travel = FMath::Clamp(float(FVector::Distance(Origin,Wave->Path.Last())/1050.),.25f,1.2f);
+  if (TargetEnemy && TargetEnemy->IsRushing()) TargetEnemy->BraceForWave(Wave->Travel+.2f);
   Wave->Strike = (BestTip-Wave->Path.Last()).GetSafeNormal();
   Wave->Reach = bGround ? 245.f : FVector::Distance(BestTip,Wave->Path.Last()) + 34.;
   // Measure along the surface, not across the corridor to the target.
@@ -149,7 +152,8 @@ AWallSpike* AWallSpike::CastFrom(AActor& Caster, const FHitResult& Surface, FVec
       Site->Path = {Origin,Base};
       Site->Travel = Wave->Travel*Fraction;
       Site->Strike = Axis;
-      Site->Reach = Length;
+      // Leave the firing lane open for the rising target.
+      Site->Reach = TargetEnemy && TargetEnemy->IsRushing() ? FMath::Min(Length,32.f) : Length;
       Site->NextInRow = Following;
       Following = Site;
     }
@@ -225,7 +229,13 @@ void AWallSpike::Tick(float DeltaSeconds)
       bStruck = true;
       if (auto* Enemy = Cast<AFireSentry>(Hit.GetActor()))
       {
-        if (Normal.Z >= .8) Enemy->KnockAway(Base-Path[0],AFireSentry::ELaunch::Floor);
+        if (Enemy->PopUp())
+        {
+          // Stop at the edge of the capsule so the runner can land and the snap has a clear path.
+          Reach = FMath::Max(6.,FVector::Distance(Base,Hit.Location)-10.);
+          SetLifeSpan(1.4f);
+        }
+        else if (Normal.Z >= .8) Enemy->KnockAway(Base-Path[0],AFireSentry::ELaunch::Floor);
         else Enemy->KnockAway(Strike,AFireSentry::ELaunch::Wall);
         if (Rise) UGameplayStatics::PlaySoundAtLocation(this,Rise,Hit.ImpactPoint,.85f,.72f);
       }

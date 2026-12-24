@@ -2,6 +2,7 @@
 #include "AlchemyBreak.h"
 #include "AlchemyWall.h"
 #include "FireSentry.h"
+#include "SnapFireball.h"
 #include "GloveFX.h"
 #include "InventoryComponent.h"
 #include "InventoryItemDefinition.h"
@@ -209,6 +210,55 @@ bool FRingTest::RunTest(const FString&)
   TestTrue(TEXT("Wall wave reaches target"),WallTarget->IsDefeated());
   for (TActorIterator<AWallSpike> It(World); It; ++It) It->Destroy();
   WallTarget->Destroy();
+  // One clap from side cover through the aerial finisher.
+  FActorSpawnParameters Owned;
+  Owned.Owner = Player;
+  auto* Shooter = World->SpawnActor<AFireSentry>(FVector(600,0,135),FRotator::ZeroRotator,Owned);
+  auto* Runner = World->SpawnActor<AFireSentry>(FVector(460,120,135),FRotator::ZeroRotator,Owned);
+  Player->Sentries = {Shooter,Runner};
+  Clap();
+  Step(Idle,WallPalm);
+  TestEqual(TEXT("Side cover"),Count(AAlchemyWall::StaticClass()),1);
+  for (TActorIterator<AAlchemyWall> It(World); It; ++It)
+  {
+    It->Tick(.4f);
+    const Input Punch = Hand(FVector(35,0,130),Pose::Break);
+    Step(Idle,Punch);
+    TestFalse(TEXT("Uncharged fist leaves cover intact"),It->IsActorBeingDestroyed());
+    Owned.Owner = Shooter;
+    auto* Ball = World->SpawnActor<ASnapFireball>(Shooter->GetActorLocation(),FRotator(0,180,0),Owned);
+    Ball->SetHostile();
+    for (int32 I=0; I<100 && IsValid(Ball); ++I) Ball->Tick(.02f);
+    TestTrue(TEXT("Blocked fire charges cover"),It->CanCounter(Player));
+    Step(Idle,Punch);
+    break;
+  }
+  TestEqual(TEXT("Fist counters without clap"),Count(AAlchemyWall::StaticClass()),0);
+  for (TActorIterator<AAlchemyBreak> It(World); It; ++It) It->Tick(.42f);
+  TestTrue(TEXT("Returned stones drop shooter and trigger rush"),Shooter->IsDefeated() && Runner->IsRushing());
+  const FVector AimAtPlayer(0,0,130);
+  for (int32 I=0; I<30; ++I)
+    Runner->AdvanceRush(AimAtPlayer-Runner->GetActorLocation(),.02f);
+  TestTrue(TEXT("Runner closes distance on the floor"),Runner->GetActorLocation().X<370.);
+  Runner->SetActorLocation(FVector(350,0,135)); // Within capsule radius of the wall probe.
+  Step(Select,Idle,.21f);
+  TestTrue(TEXT("Free attack lock after counter"),Player->LockedPower==Pose::Attack);
+  Step(Hand(WallPalm.Palm,Pose::Break),Idle);
+  for (int32 I=0; I<35; ++I)
+    for (TActorIterator<AWallSpike> It(World); It; ++It) It->Tick(.02f);
+  TestTrue(TEXT("Runner stays targetable"),Runner->IsAirborne() && !Runner->IsDefeated());
+  Runner->Tick(.65f);
+  TestTrue(TEXT("Runner lifted"),Runner->GetActorLocation().Z>185.);
+  View->SetWorldRotation(FRotator(5,10,0)); // Deliberately off target to exercise gaze assist.
+  TestTrue(TEXT("Snap during lift"),Player->TrySnap(FVector(30,20,150),false));
+  for (TActorIterator<ASnapFireball> It(World); It; ++It)
+    for (int32 I=0; I<40 && IsValid(*It) && !Runner->IsDefeated(); ++I) It->Tick(.02f);
+  TestTrue(TEXT("Single aerial snap finishes"),Runner->IsDefeated());
+  View->SetWorldRotation(FRotator::ZeroRotator);
+  for (TActorIterator<AWallSpike> It(World); It; ++It) It->Destroy();
+  Player->Sentries.Reset();
+  Shooter->Destroy();
+  Runner->Destroy();
   Side->Destroy();
   Clap();
   Step(Idle,Select,.21f);

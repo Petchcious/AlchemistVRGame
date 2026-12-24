@@ -1,4 +1,5 @@
 #include "AlchemyWall.h"
+#include "AlchemyBreak.h"
 #include "WallSpike.h"
 #include "Engine/World.h"
 #include "Components/StaticMeshComponent.h"
@@ -84,6 +85,16 @@ AAlchemyWall::AAlchemyWall()
       TEXT("/Game/Gloves/ATT_WallRise.ATT_WallRise"));
   RiseSound = Rise.Object;
   RiseAttenuation = Attenuation.Object;
+  static ConstructorHelpers::FObjectFinder<UMaterialInterface> Circle(
+      TEXT("/Game/Inventory/MI_CircleGeneric.MI_CircleGeneric"));
+  CounterRing = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("CounterRing"));
+  CounterRing->SetupAttachment(GetRootComponent());
+  CounterRing->SetUsingAbsoluteScale(true);
+  CounterRing->SetStaticMesh(Plane.Object);
+  CounterRing->SetMaterial(0,Circle.Object);
+  CounterRing->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+  CounterRing->SetCastShadow(false);
+  CounterRing->SetVisibility(false);
   ArcPlane = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("WallArc"));
   ArcPlane->SetupAttachment(GetRootComponent());
   // Platform and pillar proportions should not stretch the circular glyph.
@@ -122,9 +133,38 @@ void AAlchemyWall::PlayRiseEffects()
   }
 }
 
-void AAlchemyWall::Shatter(const FHitResult& Hit)
+void AAlchemyWall::AbsorbShot(AActor* Shooter)
 {
-  if (IsActorBeingDestroyed() || !Stone->IsCollisionEnabled())
+  if (bPlatform || !IsValid(Shooter) || !GetOwner() || Shooter->GetOwner()!=GetOwner()) return;
+  // Keep the first attacker through a volley, even if a later ball clips the edge.
+  if (!CanCounter(GetOwner())) Attacker = Shooter;
+  CounterUntil = GetWorld()->GetTimeSeconds()+3.;
+  SetActorTickEnabled(true);
+  if (!CounterRing->IsVisible())
+  {
+    if (auto* Mat = CounterRing->CreateDynamicMaterialInstance(0))
+    {
+      Mat->SetVectorParameterValue(TEXT("Color"),FLinearColor(1.f,.07f,.015f));
+      Mat->SetScalarParameterValue(TEXT("Glow"),2.5f);
+    }
+    CounterRing->SetVisibility(true);
+  }
+}
+
+bool AAlchemyWall::CanCounter(const AActor* Player) const
+{
+  return Player && GetOwner()==Player && Attacker.IsValid() && IsFullyRaised() &&
+      CounterUntil>GetWorld()->GetTimeSeconds() && Stone->IsCollisionEnabled();
+}
+
+FVector AAlchemyWall::CounterTarget() const
+{
+  return Attacker.IsValid() ? Attacker->GetActorLocation() : Stone->GetComponentLocation();
+}
+
+void AAlchemyWall::Shatter(const FHitResult& Hit, FVector PunchVelocity)
+{
+  if (PendingPunch.IsValid() || IsActorBeingDestroyed() || !Stone->IsCollisionEnabled())
   {
     return;
   }
@@ -143,7 +183,7 @@ void AAlchemyWall::Shatter(const FHitResult& Hit)
       const FVector Local = bFloor ? FVector(Across, Depth, Height) : FVector(Depth, Across, Height);
       const FVector Position = Wall.TransformPosition(Local);
       const FVector Cell = Wall.GetScale3D() * (bFloor ? FVector(.2, 1./DebrisLayers, .25) : FVector(1./DebrisLayers, .2, .25));
-      ThrowFragment(*Debris, Hit, Wall.GetRotation(), Position, Cell, bPlatform);
+      ThrowFragment(*Debris, Hit, Wall.GetRotation(), Position, Cell, bPlatform, PunchVelocity);
     }
   }
   Destroy();
@@ -166,7 +206,7 @@ AActor* AAlchemyWall::CreateDebris(UWorld& World, FVector Impact)
 }
 
 void AAlchemyWall::ThrowFragment(AActor& Debris, const FHitResult& Hit, FQuat Rotation,
-                                 FVector Position, FVector Cell, bool bHeavy)
+                                 FVector Position, FVector Cell, bool bHeavy, FVector PunchVelocity)
 {
   const auto* TemplateStone = GetDefault<AAlchemyWall>()->Stone.Get();
   const FVector Size = Cell * FVector(FMath::FRandRange(.35f,.95f), FMath::FRandRange(.4f,.95f),
@@ -185,8 +225,14 @@ void AAlchemyWall::ThrowFragment(AActor& Debris, const FHitResult& Hit, FQuat Ro
   Rock->SetSimulatePhysics(true);
   const FVector Outward = (Position - Hit.ImpactPoint + Hit.ImpactNormal * 45.).GetSafeNormal();
   const FVector Kick = Outward * FMath::FRandRange(220.f, 510.f) + FMath::VRand() * 125.f;
-  Rock->SetPhysicsLinearVelocity(bHeavy ? Kick * 1.55 + FVector::UpVector * 490.
-                                           : Kick + FVector::UpVector * 270.);
+  FVector Launch = bHeavy ? Kick * 1.55 + FVector::UpVector * 490. : Kick + FVector::UpVector * 270.;
+  if (!PunchVelocity.IsNearlyZero())
+  {
+    const double Distance = FVector::Distance(Position,Hit.ImpactPoint);
+    const double Core = FMath::Clamp(1.-Distance/140.,0.,1.);
+    Launch = PunchVelocity*(.29+.38*Core) + Outward*135. + FVector::UpVector*130. + FMath::VRand()*65.;
+  }
+  Rock->SetPhysicsLinearVelocity(Launch);
   Rock->SetPhysicsAngularVelocityInDegrees(FMath::VRand() * FMath::FRandRange(200.f, 740.f));
 }
 
@@ -206,9 +252,23 @@ void AAlchemyWall::Tick(float DeltaSeconds)
   Stone->SetRelativeScale3D(FVector(bFloor ? 2.0f : 0.24f, bFloor ? 0.24f : 1.8f, Length / 100.0f));
   if (IsFullyRaised())
   {
-    ArcPlane->DestroyComponent();
+    if (ArcPlane) ArcPlane->DestroyComponent();
     ArcPlane = nullptr;
     ArcMaterial = nullptr;
-    SetActorTickEnabled(false);
+    if (CanCounter(GetOwner()))
+    {
+      const FVector Axis = bFloor ? GetActorRightVector() : GetActorForwardVector();
+      const FVector Center = Stone->GetComponentLocation();
+      const FVector Back = FVector::DotProduct(Axis,CounterTarget()-Center)>0. ? -Axis : Axis;
+      const double Half = 12.*(bFloor ? GetActorScale3D().Y : GetActorScale3D().X);
+      const double Scale = .24+.02*FMath::Sin(Age*11.);
+      CounterRing->SetWorldTransform(FTransform(FRotationMatrix::MakeFromZ(Back).ToQuat(),
+          Center+Back*(Half+.6),FVector(Scale)));
+    }
+    else
+    {
+      CounterRing->SetVisibility(false);
+      SetActorTickEnabled(false);
+    }
   }
 }

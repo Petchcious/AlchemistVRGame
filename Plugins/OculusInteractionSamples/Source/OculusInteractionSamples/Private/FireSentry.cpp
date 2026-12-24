@@ -121,6 +121,16 @@ void AFireSentry::LaunchRagdoll(FVector Direction, ELaunch Mode)
     }
   }
   const FVector Away = Direction.GetSafeNormal2D(UE_SMALL_NUMBER, -GetActorForwardVector());
+  if (Mode == ELaunch::Punch)
+  {
+    // Transfer momentum to the entire body, then drive the chest ahead of the hips.
+    const double Force = FMath::Clamp((Direction.Size()-1250.)/950.,0.,1.);
+    const double UpSpeed = FMath::Clamp(380.+Force*210.+Direction.Z*.24,180.,840.);
+    Ragdoll->SetAllPhysicsLinearVelocity(Away*(870.+Force*620.) + FVector::UpVector*UpSpeed);
+    Ragdoll->AddImpulse(Away*(325.+Force*255.)+FVector::UpVector*85.,TEXT("spine_03"),true);
+    Ragdoll->WakeAllRigidBodies();
+    return;
+  }
   const bool bLift = Mode == ELaunch::Floor;
   Ragdoll->SetAllPhysicsLinearVelocity(bLift ? Away * 140. + FVector::UpVector * 1040.
                                            : Away * 650. + FVector::UpVector * 440.);
@@ -166,6 +176,69 @@ void AFireSentry::PulseFirelight(FVector Contact, bool bIce, bool bFinal)
   Firelight->SetVisibility(true);
 }
 
+void AFireSentry::Rush()
+{
+  if (bDefeated || IsAirborne()) return;
+  RushTime = 4.5f;
+  UntilShot = 2.f;
+  bCharging = false;
+  Meter->SetTextRenderColor(FColor(255,110,45));
+  Meter->SetText(FText::FromString(TEXT("RUSH")));
+}
+
+bool AFireSentry::AdvanceRush(FVector Aim, float Dt)
+{
+  RushTime = FMath::Max(0.f,RushTime-Dt);
+  BraceTime = FMath::Max(0.f,BraceTime-Dt);
+  const FVector Here = GetActorLocation();
+  FCollisionQueryParams Query(SCENE_QUERY_STAT(Rush),false,this);
+  Query.AddIgnoredActor(GetOwner());
+  if (BraceTime > 0.f) return true;
+  if (Aim.Size2D() <= 115.)
+  {
+    if (!GetWorld()->LineTraceTestByChannel(Here,Here+Aim,ECC_Visibility,Query))
+      UGameplayStatics::ApplyDamage(GetOwner(),20.f,nullptr,this,nullptr);
+    RushTime = 0.f;
+  }
+  if (!IsRushing())
+  {
+    Meter->SetText(FText::GetEmpty());
+    return false;
+  }
+  const FVector Next = Here + Aim.GetSafeNormal2D()*FMath::Min(175.*Dt,Aim.Size2D()-110.);
+  FHitResult Floor;
+  if (GetWorld()->LineTraceSingleByChannel(Floor,Next-FVector(0,0,112),Next-FVector(0,0,155),ECC_Visibility,Query)
+      && Floor.ImpactNormal.Z > .8 && !Cast<AFireSentry>(Floor.GetActor()))
+  {
+    const FVector End = Floor.ImpactPoint+FVector(0,0,135);
+    const FVector Offset(0,0,40);
+    if (!GetWorld()->SweepTestByChannel(Here-Offset,End-Offset,FQuat::Identity,ECC_Visibility,
+        FCollisionShape::MakeCapsule(28.f,90.f),Query))
+      SetActorLocation(End);
+  }
+  return true;
+}
+
+bool AFireSentry::PopUp()
+{
+  if (!IsRushing() || bDefeated) return false;
+  const FVector Start = GetActorLocation()-FVector(0,0,42);
+  FHitResult Roof;
+  FCollisionQueryParams Query(SCENE_QUERY_STAT(PillarLift),false,this);
+  Query.AddIgnoredActor(GetOwner());
+  Lift = 155.;
+  if (GetWorld()->SweepSingleByChannel(Roof,Start,Start+FVector(0,0,Lift),FQuat::Identity,
+      ECC_Visibility,FCollisionShape::MakeCapsule(26.f,90.f),Query))
+    Lift = Roof.Distance-2.;
+  if (Lift < 35.) return false;
+  GroundZ = GetActorLocation().Z;
+  RushTime = BraceTime = 0.f;
+  AirTime = HangTime;
+  Meter->SetTextRenderColor(FColor(255,219,63));
+  Meter->SetText(FText::FromString(TEXT("SNAP")));
+  return true;
+}
+
 void AFireSentry::Tick(float DeltaSeconds)
 {
   Super::Tick(DeltaSeconds);
@@ -178,7 +251,17 @@ void AFireSentry::Tick(float DeltaSeconds)
   if (bDefeated) return;
   MotionTime += DeltaSeconds;
   BurnTime = FMath::Max(0.f, BurnTime - DeltaSeconds);
-  Manny->UpdateSentry(MotionTime, FMath::SmoothStep(0.f,.48f,BurnTime), bCharging);
+  if (IsAirborne())
+  {
+    AirTime = FMath::Max(0.f,AirTime-DeltaSeconds);
+    const double T = 1.-AirTime/HangTime;
+    FVector Position = GetActorLocation();
+    Position.Z = GroundZ+Lift*4.*T*(1.-T);
+    SetActorLocation(Position);
+    if (!IsAirborne()) Meter->SetText(FText::GetEmpty());
+  }
+  Manny->UpdateSentry(MotionTime, IsAirborne() ? 1.f : FMath::SmoothStep(0.f,.48f,BurnTime),
+      bCharging, IsRushing() && BraceTime<=0.f);
   if (BurnTime <= 0.f && !Flames.IsEmpty())
   {
     for (auto& Flame : Flames) Flame->DestroyComponent();
@@ -193,12 +276,14 @@ void AFireSentry::Tick(float DeltaSeconds)
   auto* Camera = Player->FindComponentByClass<UCameraComponent>();
   if (!Camera || Player->Health <= 0 || !Player->IsLocallyControlled())
   {
+    if (IsRushing()) { RushTime = 0.f; Meter->SetText(FText::GetEmpty()); }
     UntilShot = 4.f + ShotOffset;
     bCharging = false;
     return;
   }
   const FVector Aim = Camera->GetComponentLocation() - FVector::UpVector * 35. - GetActorLocation();
   SetActorRotation(FRotator(0,Aim.Rotation().Yaw,0));
+  if (IsAirborne() || (IsRushing() && AdvanceRush(Aim,DeltaSeconds))) return;
   UntilShot -= DeltaSeconds;
   if (!bCharging && UntilShot <= 1.f)
   {
@@ -215,7 +300,7 @@ void AFireSentry::Tick(float DeltaSeconds)
       Ball->SetHostile();
       Ball->FinishSpawning(Shot);
     }
-    UntilShot = 6.f;
+    UntilShot = ShotInterval;
     bCharging = false;
   }
 }

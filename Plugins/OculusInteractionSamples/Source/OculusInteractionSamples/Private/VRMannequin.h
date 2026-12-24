@@ -9,7 +9,7 @@ class UVRMannequin : public UPoseableMeshComponent
   GENERATED_BODY()
 
  public:
-  void UpdateSentry(float Time, float Pain, bool bCasting);
+  void UpdateSentry(float Time, float Pain, bool bCasting, bool bRunning);
   void UpdateBody(const FTransform& View, const TOptional<FVector>& Left,
                   const TOptional<FVector>& Right, float DeltaSeconds);
   // Debug height changes must rescale the body instead of reading as a crouch.

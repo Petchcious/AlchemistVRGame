@@ -12,6 +12,7 @@ class APillarBurst : public AActor
   GENERATED_BODY()
  public:
   APillarBurst();
+  void Impact(FVector Point, FVector Direction, float Strength, bool bEnemy);
   void Emit(FVector Foot, float HalfWidth, int32 Beat, bool bFinal);
   virtual void Tick(float DeltaSeconds) override;
   int32 CountDust() const { return Dust.CountActive(); }

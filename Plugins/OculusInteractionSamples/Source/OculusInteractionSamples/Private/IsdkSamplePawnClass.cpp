@@ -60,6 +60,9 @@
 #include "WristPouch.h"
 #include "HAL/IConsoleManager.h"
 
+static TAutoConsoleVariable<int32> CVarTunnelWaves(TEXT("Alchemy.TunnelWaves"), 0,
+    TEXT("Set before starting FMATunnel. 0: continuous combat. 1: three waves and results."));
+
 static TAutoConsoleVariable<int32> CVarGrabPull(TEXT("Alchemy.GrabPull"), 1,
     TEXT("1: grab and pull with either hand. 0: legacy directional fist walk."));
 
@@ -186,7 +189,7 @@ void AIsdkSamplePawnClass::BeginPlay()
 
 void AIsdkSamplePawnClass::RefreshHealth()
 {
-  if (HealthLabel)
+  if (HealthLabel && WavePhase==EWavePhase::Off)
   {
     HealthLabel->SetTextRenderColor(Health <= 40.f ? FColor(255,65,45) : FColor(100,255,190));
     HealthLabel->SetText(FText::FromString(Health <= 0.f ? FString(TEXT("KO  |  Recovering"))
@@ -201,6 +204,7 @@ float AIsdkSamplePawnClass::TakeDamage(float Damage, const FDamageEvent& Event,
   {
     return 0.f;
   }
+  if (WavePhase!=EWavePhase::Off && (WavePhase!=EWavePhase::Fighting || !HasLiveEnemy())) return 0.f;
   const float Applied = FMath::Min(Health, Damage);
   Health -= Applied;
   if (Health <= 0.f)
@@ -212,8 +216,32 @@ float AIsdkSamplePawnClass::TakeDamage(float Damage, const FDamageEvent& Event,
   return Applied;
 }
 
+void AIsdkSamplePawnClass::OnCounterHit()
+{
+  if (Health<=0.f) return;
+  ComboTime = 4.5f;
+  ComboHold[0] = ComboHold[1] = 0.f;
+  AFireSentry* Closest = nullptr;
+  for (auto& Entry : Sentries)
+  {
+    if (!IsValid(Entry.Get()) || Entry->IsDefeated() || Entry->IsAirborne()) continue;
+    if (!Closest || GetSquaredDistanceTo(Entry.Get()) < GetSquaredDistanceTo(Closest)) Closest = Entry.Get();
+  }
+  if (Closest)
+  {
+    Closest->Rush();
+    for (auto& Entry : Sentries)
+      if (IsValid(Entry.Get()) && Entry.Get()!=Closest) Entry->GiveSpace();
+  }
+}
+
 void AIsdkSamplePawnClass::UpdateTraining(UCameraComponent* View, float DeltaSeconds)
 {
+  if (WavePhase!=EWavePhase::Off)
+  {
+    UpdateWaves(View,DeltaSeconds);
+    return;
+  }
   if (Health <= 0.f && (RespawnDelay -= DeltaSeconds) <= 0.f)
   {
     Health = 100.f;
@@ -225,8 +253,13 @@ void AIsdkSamplePawnClass::UpdateTraining(UCameraComponent* View, float DeltaSec
     return;
   }
   TrainingDelay = 2.f;
-  const FString LevelName = UGameplayStatics::GetCurrentLevelName(this, true);
-  if (LevelName != TEXT("MyTestLevel") && LevelName != TEXT("FMATunnel"))
+  PopulateArena(View,FName(*UGameplayStatics::GetCurrentLevelName(this,true)));
+}
+
+void AIsdkSamplePawnClass::PopulateArena(UCameraComponent* View, FName LevelName)
+{
+  const bool bTunnel = LevelName==TEXT("FMATunnel");
+  if (LevelName != TEXT("MyTestLevel") && !bTunnel)
   {
     return;
   }
@@ -242,6 +275,14 @@ void AIsdkSamplePawnClass::UpdateTraining(UCameraComponent* View, float DeltaSec
     HealthLabel->SetRelativeLocationAndRotation(Offset, (-Offset).Rotation());
     HealthLabel->RegisterComponent();
     RefreshHealth();
+    // Select once, so replenishing a practice target never starts an encounter.
+    if (bTunnel && CVarTunnelWaves.GetValueOnGameThread()!=0)
+    {
+      WavePhase = EWavePhase::Ready;
+      WaveDelay = 5.f;
+      UpdateWaves(View,0.f);
+      return;
+    }
   }
   const FVector Start = View->GetComponentLocation() - FVector::UpVector * 28.;
   FCollisionQueryParams Query(SCENE_QUERY_STAT(SentryPlacement), false, this);
@@ -256,7 +297,8 @@ void AIsdkSamplePawnClass::UpdateTraining(UCameraComponent* View, float DeltaSec
       Params.Owner = this;
       FHitResult Floor;
       if (!GetWorld()->LineTraceSingleByChannel(Floor, Point, Point - FVector::UpVector * 400.,
-          ECC_Visibility, Query) || Floor.ImpactNormal.Z < .8 || Cast<AAlchemyWall>(Floor.GetActor()))
+          ECC_Visibility, Query) || Floor.ImpactNormal.Z < .8 || Cast<AAlchemyWall>(Floor.GetActor()) ||
+          Cast<AWallSpike>(Floor.GetActor()) || Cast<AFireSentry>(Floor.GetActor()))
       {
         continue;
       }
@@ -265,7 +307,8 @@ void AIsdkSamplePawnClass::UpdateTraining(UCameraComponent* View, float DeltaSec
           ECC_Visibility, FCollisionShape::MakeCapsule(32.f, 92.f), Query)) continue;
       if (auto* Enemy = GetWorld()->SpawnActor<AFireSentry>(Chest, (-Direction).Rotation(), Params))
       {
-        Enemy->Stagger(Sentries.Num());
+        if (bTunnel) Enemy->StartVolley(3.f+.22f*Sentries.Num(),6.f);
+        else Enemy->Stagger(Sentries.Num());
         Sentries.Add(Enemy);
         if (Sentries.Num() >= 3) break;
       }
@@ -339,7 +382,7 @@ bool AIsdkSamplePawnClass::FindSulfurAim(const FVector& Eye, const FVector& Look
 
 bool AIsdkSamplePawnClass::TrySnap(FVector SnapLocation, bool bLeft)
 {
-  if (Barrage->IsPointing(bLeft ? 0 : 1))
+  if (HasResult() || Barrage->IsPointing(bLeft ? 0 : 1))
   {
     return false;  // This hand is busy aiming.
   }
@@ -364,6 +407,16 @@ bool AIsdkSamplePawnClass::TrySnap(FVector SnapLocation, bool bLeft)
     FHitResult Target;
     FVector Lump;
     FCollisionQueryParams Query(SCENE_QUERY_STAT(SnapSight), false, this);
+    // Keep explicit barrage marks first. Assist only visible airborne targets near gaze.
+    for (auto& Entry : Sentries)
+    {
+      if (!IsValid(Entry.Get()) || !Entry->IsAirborne() || Entry->IsDefeated()) continue;
+      const FVector Chest = Entry->GetActorLocation();
+      if (FVector::DotProduct((Chest-Eye).GetSafeNormal(),Aim.Vector()) < .80) continue;
+      if (GetWorld()->LineTraceSingleByChannel(Target,SnapLocation,Chest,ECC_Visibility,Query)
+          && Target.GetActor()==Entry.Get() && LaunchAtMark({Entry.Get(),FVector::ZeroVector},SnapLocation,false,1.f))
+        return true;
+    }
     if (GetWorld()->LineTraceSingleByChannel(Target, Eye, Eye + Aim.Vector() * 950., ECC_Visibility, Query)
         && Cast<AFireSentry>(Target.GetActor()) &&
         FVector::DotProduct(Target.ImpactPoint - SnapLocation, Aim.Vector()) > 0.)
@@ -490,6 +543,7 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
   if (!IsLocallyControlled())
   {
     RecentSnap.Reset();
+    Punches[0] = Punches[1] = {};
     UpdateHitZones(nullptr);
     Barrage->Clear();
     Barrage->UpdateMarks(GetPawnViewLocation(), DeltaSeconds);
@@ -667,7 +721,7 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
     // A free-hand snap can interrupt a locked cast. Closing the casting fist never can.
     const bool bCasting = bWallReady && (bPalmsTogether || LockedPower==ECastPose::None || SelectorHand==MoveIndex ||
         CastInput[MoveIndex].Pose==ECastPose::Point || PointHold[0]>0.f || PointHold[1]>0.f);
-    if (bCasting || bBlockSnap || (bGrabPull ? PullHands[MoveIndex].IsGripping() : FistWalks[MoveIndex].IsWalking()))
+    if (HasResult() || bCasting || bBlockSnap || (bGrabPull ? PullHands[MoveIndex].IsGripping() : FistWalks[MoveIndex].IsWalking()))
     {
       *Hand.Gesture = {};
       continue;
@@ -692,6 +746,11 @@ void AIsdkSamplePawnClass::Tick(float DeltaSeconds)
   if (ViewCamera)
   {
     Gloves->UpdatePuffs(DeltaSeconds, ViewCamera->GetComponentLocation());
+  }
+  if (HasResult())
+  {
+    UpdateRestart(CastInput,DeltaSeconds);
+    return;
   }
   ProcessCasting(CastInput,DeltaSeconds);
   const FVector BeforeMove = GetActorLocation();
@@ -1282,7 +1341,9 @@ void AIsdkSamplePawnClass::UpdateInventory(float DeltaSeconds)
 void AIsdkSamplePawnClass::LoadStarterInventory()
 {
   Sulfur = LoadObject<UInventoryItemDefinition>(nullptr, TEXT("/Game/Inventory/DA_Sulfur.DA_Sulfur"));
-  Inventory->TryAdd(Sulfur, SulfurStock);
+  if (Sulfur && Inventory->CountOf(Sulfur)<SulfurStock)
+    Inventory->TryAdd(Sulfur,SulfurStock-Inventory->CountOf(Sulfur));
+  SulfurWait = SulfurRefillTime;
 }
 
 void AIsdkSamplePawnClass::RefillSulfur(float DeltaSeconds)

@@ -14,7 +14,14 @@ class AFireSentry : public AActor
   int32 GetStacks() const { return Stacks; }
   bool RegisterSnap(bool bPaired = false);
   void Stagger(int32 Index) { ShotOffset = Index * 2.f; UntilShot += ShotOffset; }
-  enum class ELaunch { Fire, Wall, Floor };
+  void StartVolley(float FirstShot, float Interval) { UntilShot = FirstShot; ShotInterval = Interval; }
+  void GiveSpace() { if (!bCharging) UntilShot = FMath::Max(UntilShot, 4.5f); }
+  void Rush();
+  bool IsRushing() const { return RushTime > 0.f; }
+  bool IsAirborne() const { return AirTime > 0.f; }
+  void BraceForWave(float Seconds) { BraceTime = Seconds; }
+  bool PopUp();
+  enum class ELaunch { Fire, Wall, Floor, Punch };
   void KnockAway(FVector Direction, ELaunch Mode = ELaunch::Fire);
   void Ignite(UMaterialInterface* Fire);
   void PulseFirelight(FVector Contact, bool bIce, bool bFinal);
@@ -40,12 +47,19 @@ class AFireSentry : public AActor
   TObjectPtr<class USkeletalMeshComponent> Ragdoll;
   UPROPERTY()
   TArray<TObjectPtr<class UMaterialBillboardComponent>> Flames;
+  friend class FRingTest;
+  bool AdvanceRush(FVector Aim, float Dt);
+  float RushTime = 0.f, BraceTime = 0.f, AirTime = 0.f;
+  double GroundZ = 0., Lift = 0.;
+  static constexpr float HangTime = 1.65f;
   float MotionTime = 0.f;
   float BurnTime = 0.f;
   bool bDefeated = false;
   int32 Stacks = 0;
   UPROPERTY()
   TObjectPtr<class UTextRenderComponent> Meter;
+  friend class FTunnelWavesTest;
+  float ShotInterval = 6.f;
   float UntilShot = 7.f;
   float ShotOffset = 0.f;
   bool bCharging = false;

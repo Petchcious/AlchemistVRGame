@@ -37,7 +37,7 @@ void UVRMannequin::SolveLimb(FName Upper, FName Lower, FName End, FVector Target
   }
 }
 
-void UVRMannequin::UpdateSentry(float Time, float Pain, bool bCasting)
+void UVRMannequin::UpdateSentry(float Time, float Pain, bool bCasting, bool bRunning)
 {
   if (!GetSkinnedAsset()) return;
   const FReferenceSkeleton& Skeleton = GetSkinnedAsset()->GetRefSkeleton();
@@ -61,6 +61,8 @@ void UVRMannequin::UpdateSentry(float Time, float Pain, bool bCasting)
   {
     const double Side = bLeft ? 1. : -1.;
     FVector Hand(Side * 26., 17., 97. + Breath * 2.);
+    const double RunStep = bRunning ? Side*FMath::Sin(Time*15.f) : 0.;
+    if (bRunning) Hand = FVector(Side*24.,24.-RunStep*29.,118.-RunStep*10.);
     if (bCasting && !bLeft) Hand = FVector(-17, 62, 141);
     const FVector Recoil(Side * (31. + Twist * 16.), 24. + Side * Flinch * 12.,
                          138. + Side * 28. * FMath::Sin(Time * 16.f));
@@ -70,7 +72,7 @@ void UVRMannequin::UpdateSentry(float Time, float Pain, bool bCasting)
               FVector(Side * .9,-.65,-1),true);
     SolveLimb(bLeft ? TEXT("thigh_l") : TEXT("thigh_r"),
               bLeft ? TEXT("calf_l") : TEXT("calf_r"),
-              bLeft ? TEXT("foot_l") : TEXT("foot_r"), FVector(Side*17, Side*10, 8.25),
+              bLeft ? TEXT("foot_l") : TEXT("foot_r"), FVector(Side*17, Side*10+RunStep*35., 8.25+FMath::Max(0.,RunStep)*21.),
               FVector(Side*.15,1,0),false);
   }
   // Rotate the entire upper chain about the waist after solving the limbs.

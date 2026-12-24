@@ -38,6 +38,7 @@ class ASnapFireball : public AActor
   bool JoinSnap(FVector OtherHand);
   // Follows a barrage mark. Call before BeginPlay. Volume below 1 keeps volleys from clipping.
   void LockOn(const FBarrageMark& Mark, FVector From, float InVolume = 1.f);
+  bool IsHostile() const { return bHostile; }
   void SetHostile() { bHostile = true; }
   static void Charge(AActor& Source);
   static void PlayExplosion(AActor& Source, const FHitResult& Hit, const ASnapFireball* Shot = nullptr);

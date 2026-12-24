@@ -136,17 +136,69 @@ void AIsdkSamplePawnClass::UpdateAlchemyHands(const TArray<FVector>& Palms,
   ProcessCasting(Hands,LastDeltaSeconds>0.f ? LastDeltaSeconds : 1.f/72.f);
 }
 
+void AIsdkSamplePawnClass::FPunchMotion::Sample(const FCastHand& Hand, FVector Origin, float Dt)
+{
+  // The pawn can move during grab-pull. Measure the knuckle in the player's frame.
+  if (!Hand.Tracked || Hand.Pose!=ECastPose::Break || Hand.Knuckle.ContainsNaN())
+  {
+    *this = {};
+    return;
+  }
+  const FVector Here = Hand.Knuckle-Origin;
+  Travel = Here-Previous;
+  Previous = Here;
+  if (!bValid || Dt<=UE_SMALL_NUMBER || Dt>.08f || Travel.Size()>850.*Dt)
+  {
+    Travel = Velocity = FVector::ZeroVector;
+    bValid = true;
+    return;
+  }
+  const FVector Instant = Travel/Dt;
+  // Smooth jitter, but do not carry the wind-up through a reversal.
+  const double Alpha = FVector::DotProduct(Velocity,Instant)>0. ? 1.-FMath::Exp(-Dt/.025) : 1.;
+  Velocity = FMath::Lerp(Velocity,Instant,Alpha);
+}
+
+FVector AIsdkSamplePawnClass::FPunchMotion::Into(FVector Normal) const
+{
+  if (Velocity.SizeSquared()<FMath::Square(85.) || FVector::DotProduct(Travel,Normal)>=0. ||
+      FVector::DotProduct(Velocity,Normal)>-55.) return FVector::ZeroVector;
+  return Velocity.GetClampedToMaxSize(350.);
+}
+
+bool AIsdkSamplePawnClass::TryCounter(const FCastHand& Hand, const FPunchMotion& Motion, FVector View)
+{
+  if (!Hand.Tracked || Hand.Pose!=ECastPose::Break) return false;
+  FCollisionQueryParams Query(SCENE_QUERY_STAT(CounterPunch),false,this);
+  FHitResult Hit;
+  // Sweep the real travel segment first so a fast fist cannot tunnel through the slab.
+  const FVector Start = Motion.Travel.SizeSquared()>FMath::Square(12.)
+      ? Hand.Knuckle-Motion.Travel : Hand.Knuckle+(View-Hand.Knuckle).GetSafeNormal()*24.;
+  if (!GetWorld()->SweepSingleByChannel(Hit,Start,Hand.Knuckle,FQuat::Identity,ECC_Visibility,
+      FCollisionShape::MakeSphere(6.f),Query) || Hit.bStartPenetrating) return false;
+  auto* Wall = Cast<AAlchemyWall>(Hit.GetActor());
+  if (!Wall || Wall->GetOwner()!=this || !Wall->IsFullyRaised() || Wall->IsPlatform()) return false;
+  const FVector Punch = Motion.Into(Hit.ImpactNormal);
+  if (Punch.IsNearlyZero() && !Wall->CanCounter(this)) return false;
+  AAlchemyBreak::Break(*this,Hit,Punch);
+  return true;
+}
+
 void AIsdkSamplePawnClass::ProcessCasting(const FCastHand (&Hands)[2], float Dt)
 {
+  ComboTime = FMath::Max(0.f,ComboTime-Dt);
   FeedbackTime = FMath::Max(0.f,FeedbackTime-Dt);
   LockFlash = FMath::Max(0.f,LockFlash-Dt);
-  if (Health<=0.f || IsInventoryBusy() || ClapQuiet>0.f)
+  if (HasResult() || Health<=0.f || IsInventoryBusy() || ClapQuiet>0.f)
   {
+    Punches[0] = Punches[1] = {};
+    ComboTime = 0.f;
     EndCast();
     FeedbackTime=0.f;
     for (auto& Ring : CastRings) Ring->SetVisibility(false);
     return;
   }
+  for (int32 I=0; I<2; ++I) Punches[I].Sample(Hands[I],GetActorLocation(),Dt);
   const bool Both = Hands[0].Tracked && Hands[1].Tracked;
   if (Both)
   {
@@ -167,6 +219,25 @@ void AIsdkSamplePawnClass::ProcessCasting(const FCastHand (&Hands)[2], float Dt)
   }
   const auto* Camera = FindComponentByClass<UCameraComponent>();
   const FVector View = Camera ? Camera->GetComponentLocation() : GetPawnViewLocation();
+  if (bWallReady) ComboTime = 0.f;
+  if (!bWallReady)
+  {
+    for (int32 I=0; I<2; ++I)
+    {
+      if (TryCounter(Hands[I],Punches[I],View)) break;
+      ComboHold[I] = ComboTime>0.f && Hands[I].Tracked && Hands[I].Pose==ECastPose::Attack
+          ? ComboHold[I]+Dt : 0.f;
+      if (ComboHold[I]<.2f) continue;
+      EndCast();
+      bWallReady = true;
+      LockedPower = ECastPose::Attack;
+      SelectorHand = I;
+      LockFlash = .16f;
+      ComboTime = 0.f;
+      if (CircleEquipSound) UGameplayStatics::PlaySoundAtLocation(this,CircleEquipSound,Hands[I].Palm,.65f,1.2f);
+      break;
+    }
+  }
   if (!bWallReady || bPalmsTogether)
   {
     for (int32 I=0; I<2; ++I)
@@ -329,7 +400,8 @@ void AIsdkSamplePawnClass::ProcessCasting(const FCastHand (&Hands)[2], float Dt)
   {
     const ECastPose Power = Locked ? LockedPower : CastCandidate[I];
     if (!Contact[I] || Power==ECastPose::Create) continue;
-    if (Power==ECastPose::Break) AAlchemyBreak::Break(*this,Hits[I]);
+    if (Power==ECastPose::Break)
+      AAlchemyBreak::Break(*this,Hits[I],Punches[I].Into(Hits[I].ImpactNormal));
     else if (!AWallSpike::CastFrom(*this,Hits[I],View,Camera ? Camera->GetForwardVector() : GetViewRotation().Vector())
         && CircleFizzleSound)
       UGameplayStatics::PlaySoundAtLocation(this,CircleFizzleSound,Hits[I].ImpactPoint);

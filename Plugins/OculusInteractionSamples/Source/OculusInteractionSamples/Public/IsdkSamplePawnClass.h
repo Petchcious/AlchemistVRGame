@@ -53,6 +53,7 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   void VRHeightOffset(float Centimeters);
   UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Combat")
   float Health = 100.f;
+  void OnCounterHit();
   virtual float TakeDamage(float Damage, const FDamageEvent& Event, AController* ControllerInstigator, AActor* Causer) override;
 
   // World-space palms and their matching fingertip samples, one entry per tracked hand.
@@ -131,6 +132,8 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   bool bPalmsTogether = false;
   bool bWallReady = false;
   friend class FRingTest;
+  float ComboTime = 0.f;
+  float ComboHold[2] = {};
   enum class ECastPose : uint8 { None, Create, Attack, Break, GreatWall, Point };
   struct FCastHand
   {
@@ -141,6 +144,18 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
     FVector PalmNormal = FVector::ZeroVector;
   };
   static ECastPose ReadPose(const FVector4& Fingers);
+  struct FPunchMotion
+  {
+    FVector Previous = FVector::ZeroVector;
+    FVector Velocity = FVector::ZeroVector;
+    FVector Travel = FVector::ZeroVector;
+    bool bValid = false;
+    void Sample(const FCastHand& Hand, FVector Origin, float Dt);
+    FVector Into(FVector Normal) const;
+  };
+  FPunchMotion Punches[2];
+  bool TryCounter(const FCastHand& Hand, const FPunchMotion& Motion, FVector View);
+  friend class FWallPunchTest;
   void ProcessCasting(const FCastHand (&Hands)[2], float Dt);
   void InitCastRings();
   void ShowCast(int32 Side, ECastPose Pose, FVector Palm, FVector Eye);
@@ -170,6 +185,20 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
 
   void UpdateHitZones(const class UCameraComponent* View);
   void UpdateTraining(UCameraComponent* View, float DeltaSeconds);
+  void PopulateArena(UCameraComponent* View, FName LevelName);
+  friend class FTunnelWavesTest;
+  enum class EWavePhase : uint8 { Off, Ready, Fighting, Break, Won, Lost };
+  EWavePhase WavePhase = EWavePhase::Off;
+  int32 WaveIndex = 0;
+  float WaveDelay = 0.f;
+  float RestartHold = 0.f;
+  bool bRestartArmed = false;
+  bool HasResult() const { return WavePhase==EWavePhase::Won || WavePhase==EWavePhase::Lost; }
+  bool HasLiveEnemy() const;
+  void UpdateWaves(UCameraComponent* View, float Dt);
+  void UpdateRestart(const FCastHand (&Hands)[2], float Dt);
+  void ClearWave();
+  void RestartWaves();
   void RefreshHealth();
   float RespawnDelay = 0.f;
   float TrainingDelay = 1.f;

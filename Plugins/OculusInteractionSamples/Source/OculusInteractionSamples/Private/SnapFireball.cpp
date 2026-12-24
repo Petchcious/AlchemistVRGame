@@ -477,11 +477,12 @@ void ASnapFireball::Tick(float DeltaSeconds)
     auto* Wall = Cast<AAlchemyWall>(Hit.GetActor());
     auto* Spike = Cast<AWallSpike>(Hit.GetActor());
     auto* Enemy = Cast<AFireSentry>(Hit.GetActor());
+    if (bHostile && Wall) Wall->AbsorbShot(GetOwner());
     if (Enemy && !bHostile) Enemy->Ignite(Fire);
     if (Enemy && bSnapArc && !bHostile)
     {
       const FVector Center = Enemy->GetActorLocation();
-      const bool bFinal = Enemy->RegisterSnap(bPaired);
+      const bool bFinal = Enemy->RegisterSnap(bPaired || Enemy->IsAirborne());
       Power = bFinal ? 1.f : .67f + .14f * Enemy->GetStacks();
       const FVector Front = Hit.ImpactPoint - GetActorForwardVector() * 12.;
       if (bFinal)

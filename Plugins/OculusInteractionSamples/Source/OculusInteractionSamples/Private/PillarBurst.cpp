@@ -61,6 +61,29 @@ void APillarBurst::Emit(FVector Foot, float HalfWidth, int32 Beat, bool bFinal)
   }
 }
 
+void APillarBurst::Impact(FVector Point, FVector Direction, float Strength, bool bEnemy)
+{
+  // A compact dust cone at the fist, a broader impact behind the enemy.
+  Dust.Init(*this,Plane,Haze,4);
+  const FRotationMatrix Frame(Direction.Rotation());
+  for (int32 I=0; I<4; ++I)
+  {
+    const FVector Radial = Frame.GetUnitAxis(I%2 ? EAxis::Y : EAxis::Z)*(I<2 ? 1. : -1.);
+    FSoftPuffs::FPuff Puff;
+    Puff.Location = Point + Direction*12. + Radial*10.;
+    Puff.Velocity = Direction*(220.+Strength*210.) + Radial*(100.+Strength*65.);
+    Puff.Life = bEnemy ? .46f : .25f;
+    Puff.StartSize = 12.f;
+    Puff.EndSize = (bEnemy ? 95.f : 45.f)*(1.f+.3f*Strength);
+    Puff.Opacity = bEnemy ? .62f : .4f;
+    Dust.Emit(Puff,FLinearColor(.31f,.25f,.18f));
+  }
+  if (Crunch)
+    UGameplayStatics::PlaySoundAtLocation(this,Crunch,Point,FRotator::ZeroRotator,
+        .65f+.3f*Strength,(bEnemy ? 1.02f : .89f)-.22f*Strength,0.f,Attenuation);
+  SetLifeSpan(.7f);
+}
+
 void APillarBurst::Tick(float DeltaSeconds)
 {
   Super::Tick(DeltaSeconds);
