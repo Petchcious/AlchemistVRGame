@@ -4,11 +4,12 @@ import unreal as u
 
 lib, mel, MP = u.EditorAssetLibrary, u.MaterialEditingLibrary, u.MaterialProperty
 
-# Puffs are lumpy balls drawn over each other in order. "heat" picks a flat colour band.
 TOON = """
+// Fire painted the way the film does it: a few big masses with round scalloped edges, no lines
+// inside, and light that bleeds softly over every edge. Fields are distances, positive inside.
 struct FToon
 {
-  float Ice, Rough, Glint, Rim, Under, Soft, Cover, Heat, Near;
+  float Ice, Boil;
   float Hash(float2 p) { return frac(sin(dot(p,float2(41.31,289.17)))*4373.5); }
   float4 Rand(float i, float s) { return frac(sin(float4(i*12.99+s*78.23,i*39.35+s*11.14,i*73.16+s*52.24,i*26.65+s*93.99)+1.7)*4375.85); }
   float Value(float2 p)
@@ -17,65 +18,52 @@ struct FToon
     f=f*f*(3-2*f);
     return lerp(lerp(Hash(i),Hash(i+float2(1,0)),f.x),lerp(Hash(i+float2(0,1)),Hash(i+1),f.x),f.y);
   }
+  // Smooth on purpose. 0 smoke, .2 deep red, .4 red orange, .6 orange, .8 yellow, 1 cream.
   float3 Ramp(float h)
   {
-    float3 soot=lerp(float3(.075,.030,.020),float3(.020,.035,.075),Ice);
-    float3 red=lerp(float3(.95,.085,.010),float3(.02,.13,.95),Ice);
-    float3 orange=lerp(float3(2.5,.52,.018),float3(.05,.70,2.6),Ice);
-    float3 yellow=lerp(float3(3.3,1.75,.12),float3(.30,1.9,3.4),Ice);
-    float3 cream=lerp(float3(4.3,3.8,2.2),float3(2.5,3.8,4.4),Ice);
-    float3 c=lerp(soot,red,smoothstep(.10,.15,h));
-    c=lerp(c,orange,smoothstep(.27,.33,h));
-    c=lerp(c,yellow,smoothstep(.47,.53,h));
-    return lerp(c,cream,smoothstep(.70,.77,h));
+    float3 c=lerp(lerp(float3(.035,.012,.010),float3(.010,.016,.040),Ice),lerp(float3(.30,.022,.008),float3(.008,.045,.34),Ice),smoothstep(0,.2,h));
+    c=lerp(c,lerp(float3(1.9,.17,.008),float3(.02,.26,2.0),Ice),smoothstep(.2,.4,h));
+    c=lerp(c,lerp(float3(3.0,.72,.020),float3(.06,.90,3.0),Ice),smoothstep(.4,.6,h));
+    c=lerp(c,lerp(float3(3.9,2.35,.10),float3(.40,2.3,3.9),Ice),smoothstep(.6,.8,h));
+    return lerp(c,lerp(float3(5.4,4.9,2.9),float3(3.2,4.8,5.6),Ice),smoothstep(.8,1,h));
   }
-  // One ball of drawn fire. eaten 0 to 1 opens holes, lick 0 to 1 leaves bright crescents on it.
-  void Puff(float2 p, float2 c, float r, float hot, float s, float eaten, float lick)
+  // A ball with round lobes and sharp valleys. d.x is the union. d.z and d.w are the two nearest
+  // balls without lobes, so z-w is small in the crease between them.
+  void Ball(float2 p, float2 c, float r, float s, inout float4 d)
   {
-    float2 q=(p-c)/max(r,.001);
-    float m=length(q);
-    [branch] if(m>2.6||r<.05) { Near=max(Near,r>.05?(1-m)*r-.9*(1-smoothstep(.08,.6,r)):-9); return; }
-    float lump=Value(q*2.3+s*19.7), fine=Value(q*5.3-s*7.1);
-    float z=1-m*(1+(.24-.40*lump-.14*fine)*Rough);
-    Near=max(Near,z*r-.9*(1-smoothstep(.08,.6,r)));
-    z-=eaten*(.10+1.25*Value(q*2.1+s*31.3));
-    float body=smoothstep(0,Soft,z);
-    float h=hot+Rim*(.62*min(z,.55)-.30)+Under*q.y+.16*(lump-.5);
-    float2 e=q-float2(.20*(s>.5?1:-1),-.17);
-    float arc=smoothstep(.76,.80,length(e)+.10*(fine-.5))*smoothstep(.03,.07,z)*smoothstep(.36,.46,Value(q*1.6+s*5));
-    h=lerp(h,max(h,Glint),arc*lick);
-    Heat=lerp(Heat,h,body);
-    Cover=max(Cover,body);
+    if(r<.03) return;
+    float2 q=p-c;
+    float m=length(q), n=r-m;
+    d.zw=n>d.z?float2(n,d.z):float2(d.z,max(d.w,n));
+    // Most balls lie behind another one here. Skip their outline.
+    [branch] if(n+.12*r<=d.x) return;
+    float a=atan2(q.y,q.x);
+    // Uneven lobes: some wide, some narrow, some nearly gone.
+    float lobes=3+floor(s*3);
+    a+=.55*sin(a+s*31)+.30*sin(a*2-s*17);
+    // Lobes shape the rim only. Reaching the centre they would paint a fan.
+    float z=r*(.90+smoothstep(.35,.85,m/r)*((.06+.09*(.5+.5*sin(a+s*47)))*abs(sin(a*lobes*.5+s*20+Boil*.25))+.035*abs(sin(a*(lobes+5)*.5-s*9-Boil*.4))))-m;
+    d.x=max(d.x,z);
   }
-  // One ball of drawn smoke: flat light, with a dark crescent on the underside.
-  void Curl(float2 p, float2 c, float r, float s, float lean, float eaten)
+  // One ball of drawn smoke, painted over the ones before: light on top, one dark crescent below.
+  void Curl(float2 p, float2 c, float r, float s, float lean, inout float2 o)
   {
-    r*=1-.45*eaten;
-    float2 q=(p-c)/max(r,.001);
-    float m=length(q);
-    [branch] if(m>1.6||r<.01) return;
-    float z=1-m*(1.10-.24*Value(q*2.1+s*19.7)-.10*Value(q*5.1-s*7.1))-eaten*eaten*1.1*Value(q*1.8+s*31.3);
-    float body=smoothstep(0,.07,z);
-    float under=smoothstep(.70,.77,length(q-float2(lean*.24,.24))+.08*(Value(q*3+s*3)-.5));
-    Heat=lerp(Heat,.86+.28*(s-.5)-.66*under,body);
-    Cover=max(Cover,body);
+    if(r<.02) return;
+    float2 q=p-c;
+    float a=atan2(q.y,q.x)+.5*sin(s*31), m=length(q)/r;
+    float z=.93+.11*abs(sin(a*(3+floor(s*3))*.5+s*20))-m;
+    float body=smoothstep(0,.05,z);
+    float under=smoothstep(-.03,.03,length(q/r-float2(lean*.30,.34))-.84);
+    o=lerp(o,float2(under,1),body);
   }
-  // Bright line from a to b that thins toward b.
-  void Streak(float2 p, float2 a, float2 b, float w, float on)
-  {
-    float2 d=b-a;
-    float k=saturate(dot(p-a,d)/max(dot(d,d),.001));
-    float body=smoothstep(0,.02,w*on*(1-k*.85)-length(p-a-d*k));
-    Near=max(Near,w*on-length(p-a-d*k)-(1-on)*2);
-    Heat=lerp(Heat,.95,body);
-    Cover=max(Cover,body);
-  }
+  // Light over an edge: 1 inside, falling off over w outside.
+  float Bleed(float d, float w) { return exp(-max(0,-d)/w); }
 } F;
-F.Ice=Ice; F.Rough=1; F.Glint=.92; F.Rim=1; F.Under=-.10; F.Soft=.05; F.Cover=0; F.Heat=0; F.Near=-9;
+F.Ice=Ice; F.Boil=0;
 """
 
 
-def make(name, code, scalars, extra, on_top):
+def make(name, code, scalars, extra, on_top, fade=0.):
     path = '/Game/Gloves/' + name
     if lib.does_asset_exist(path):
         m = lib.load_asset(path)
@@ -125,8 +113,21 @@ def make(name, code, scalars, extra, on_top):
                 mask.set_editor_property(channel, (channel == 'a') == alpha)
             assert mel.connect_material_expressions(c, '', mask, '')
             assert mel.connect_material_property(mask, '', MP.MP_OPACITY if alpha else MP.MP_EMISSIVE_COLOR)
+    if fade:
+        soften(m, fade)
     mel.recompile_material(m)
     assert lib.save_loaded_asset(m, False)
+
+
+def soften(m, distance):
+    """Fades a sheet where it runs into the floor, a wall or a body, so it never shows a cut edge."""
+    source = mel.get_material_property_input_node(m, MP.MP_OPACITY)
+    if not isinstance(source, u.MaterialExpressionDepthFade):
+        fade = mel.create_material_expression(m, u.MaterialExpressionDepthFade, 0, 300)
+        assert mel.connect_material_expressions(source, '', fade, mel.get_material_expression_input_names(fade)[0])
+        assert mel.connect_material_property(fade, '', MP.MP_OPACITY)
+        source = fade
+    source.set_editor_property('fade_distance_default', distance)
 
 
 def uv(m):

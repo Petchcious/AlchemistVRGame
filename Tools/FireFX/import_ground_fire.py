@@ -8,111 +8,140 @@ from toon_fire import TOON, make, uv, u
 CODE = TOON + """
 float t=max(0,Clock-Born);
 float age=saturate(t/Life);
+// Moves on every frame. Held drawings like the film's read as a low frame rate next to a smooth game.
+float d=t;
+F.Boil=t*3;
 float side=frac(Seed*7.3)>.5?1:-1;
 float2 p=float2((UV.y-.5)*5.2*side,UV.x*4.8);
+// Nothing is drawn out here, so do not spend time on it.
+float edge=1-smoothstep(.66,.99,length((p-float2(0,1.2))/float2(2.6,3.6)));
+[branch] if(edge<=0) return 0;
 int kind=int(Kind+.5);
-// Half width, height, ball size, starting heat, how fast it cools, crescents.
-float wide=1.25, tall=3.1, ball=.80, hot=1.12, cool=.62, lick=0;
-if(kind==1) { wide=1.75; tall=2.4; ball=.84; hot=1.16; cool=.66; lick=.35; }
-if(kind==2) { wide=1.75; tall=1.9; ball=.86; hot=.98; cool=.60; lick=.6; }
-if(kind==3) { wide=1.35; tall=2.4; ball=1.12; hot=1.20; cool=.58; lick=.25; F.Rough=.35; }
-if(kind==4) { wide=1.85; tall=2.7; ball=.90; hot=.90; cool=.62; lick=1; }
-if(kind==5) { wide=1.70; tall=2.4; ball=.74; hot=1.14; cool=.60; lick=.4; }
-// The heat bends the drawing a little and climbs through it.
-float2 w=float2(F.Value(p*1.1+float2(Seed*31,-t*1.9)),F.Value(p*1.1+float2(9-Seed*17,-t*1.7)))-.5;
-float2 s=p+w*(.22+.30*age)*smoothstep(0,.8,p.y);
-float gone=smoothstep(.50,1,age);
-F.Glint=lerp(.95,.45,smoothstep(.3,.75,age));
-// Fire of the hit before still glows behind this one.
-[loop] for(int j=0;j<6;++j)
-{
-  float4 k=F.Rand(j+40,Seed);
-  F.Puff(s,float2((k.x*2-1)*1.7,.5+k.y*2.1+t*.5),(.75+.45*k.z)*Heap,.42-.30*t,k.w,saturate(t*.75),0);
-}
-[loop] for(int i=0;i<16;++i)
+// Half width, height, ball size, how long it stays white, how much red body shows, how yellow it cools.
+float wide=1.05, tall=2.3, ball=.80, white=.34, red=.55, gold=.2;
+if(kind==1) { wide=1.10; tall=2.7; ball=.72; white=.22; red=.15; gold=1; }
+if(kind==2) { wide=1.30; tall=1.8; ball=.84; white=.40; red=.80; gold=0; }
+if(kind==3) { wide=.75; tall=1.9; ball=1.02; white=.55; red=.35; gold=.3; }
+if(kind==4) { wide=1.30; tall=2.2; ball=.78; white=.26; red=1; gold=0; }
+if(kind==5) { wide=1.45; tall=1.7; ball=.68; white=.30; red=.45; gold=.7; }
+float die=smoothstep(.42,1,age);
+float2 focus=float2(.22*wide,tall*.60+.12*d);
+// body: the whole mass. hot: what still burns white. bite: shadows cut into it, which leaves horns.
+float4 body=-9, hot=-9, bite=-9, soot=-9;
+[loop] for(int i=0;i<12;++i)
 {
   float4 k=F.Rand(i,Seed);
-  // Later balls lie nearer the middle and in front.
-  float ring=1-i/15.0;
-  float a=3.14159*(.04+.92*frac(k.x+i*.382));
-  float2 to=float2(cos(a)*wide,sin(a)*tall)*(.25+.75*ring)*(.7+.3*k.y);
-  float late=.16*k.z*ring;
-  if(kind==5)
+  float a=3.14159*(.03+.94*frac(k.x+i*.382));
+  float ring=i<3?.25:.95;
+  float late=kind==5?.22*(cos(a)*.5+.5):.05*k.z;
+  float u=max(0,d-late), g=1-exp(-u*13);
+  float2 c=float2(cos(a)*wide,sin(a)*tall)*ring*(.72+.28*k.y)*g*(1+.10*u);
+  c+=float2((k.w-.5)*.10,.20+.16*k.y)*u;
+  c.y=max(c.y,ball*.35);
+  float r=ball*(.62+.45*k.z)*g*(1+.10*u);
+  float gone=.40*saturate(die*1.35-.35*k.w);
+  F.Ball(p,c,r*(1-gone),k.w,body);
+  // The hot part shrinks up and forward out of its ball.
+  // Only balls around one focus stay white, so it remains one shape.
+  float far=length((c-focus)/float2(wide,tall*.8));
+  float cool=smoothstep(white,white+.75,u);
+  float rh=r*(1.02-cool*(.05+.80*far)-1.1*smoothstep(1.2,1.8,u));
+  rh*=smoothstep(.08,.42,rh); // Small leftovers melt instead of popping.
+  F.Ball(p,c+float2(.08,.14)*r*cool,rh,frac(k.w*3),hot);
+  if(i<6)
   {
-    // Rolls along the floor from one side to the other.
-    float x=i/15.0;
-    to=float2((x*2-1)*wide,.30+tall*k.y*(.35+.65*x));
-    late=.30*x;
+    // One bank of shadow climbs through the white from below. Its round tops leave horns hanging.
+    float rise=smoothstep(white*.7,white+1.15,d);
+    float rb=ball*(.42+.30*k.w);
+    float2 cb=float2((i-2.5)*.44*wide+.3*(k.x-.5),focus.y+tall*lerp(-.95,.42,rise)+.45*ball*(k.y-.5)-rb-.18*(i-2.5)*rise);
+    F.Ball(p,cb,rb,k.z,bite);
+    bite.x=max(bite.x,min(rb*2.2-abs(p.x-cb.x),cb.y-.3*rb-p.y));
+    // Smoke gathers in one bank low on the dark side and climbs over the fire as it cools.
+    float in2=smoothstep(white+.05,white+.9,u-.08*i);
+    float2 bank=float2(-wide*(1.05-.17*i),.10+.13*tall*k.y+.05*i)+float2(.45*die+.10*k.z,.30+tall*(.35+.5*k.x)*die)*u*.6;
+    F.Ball(p,bank-float2(.3,.4)*(1-in2),ball*(.52+.30*k.w)*(.4+.6*in2+.35*die)-.4*(1-in2),k.y,soot);
   }
-  float u=t-late;
-  float g=1-exp(-max(0,u)*9);
-  float2 c=to*g+float2(k.w-.5,1)*(.10+.26*k.y)*max(0,u);
-  c.y=max(c.y,.10);
-  float r=ball*(.55+.62*k.z)*g*(1+.20*t);
-  float h=hot-cool*max(0,u)*(.75+.5*k.w)-.26*ring*smoothstep(.05,.35,t);
-  F.Puff(s,c,r,h,k.w,saturate(gone*(.55+.75*k.y)),lick*smoothstep(.10,.35,u)*step(.30,k.x));
 }
-// Fresh balls keep breaking through while the first ones cool.
-[loop] for(int n=0;n<7;++n)
+// A second burst breaks through while the first one reddens.
+float v=d-.46;
+if(v>0)
 {
-  float4 k=F.Rand(n+70,Seed);
-  float u=t-(.38+.15*n);
-  float g=1-exp(-max(0,u)*8);
-  float2 c=float2((k.x*2-1)*wide*.75,.45+k.y*tall*.62)+float2(0,.35)*max(0,u);
-  F.Puff(s,c,ball*(.50+.45*k.z)*g,1.15-.85*max(0,u),k.w,saturate(gone*1.2),max(lick,.4)*smoothstep(.2,.4,u));
+  [loop] for(int n=0;n<5;++n)
+  {
+    float4 k=F.Rand(n+70,Seed);
+    float g=1-exp(-v*14), cool=smoothstep(.12,.75,v+.2*k.x);
+    float2 c=float2(.45*wide+(k.x*2-1)*wide*.55,tall*(.35+.5*k.y))*(.5+.5*g)+float2(0,.35)*v;
+    float r=ball*(.55+.40*k.z)*g*(1-saturate(die*1.2-.2*k.w));
+    F.Ball(p,c,r*1.12,k.w,body);
+    F.Ball(p,c+float2(.1,.12)*cool,r*(1-cool)*(1+.2*cool),k.z,hot);
+  }
 }
-// The first instant: spikes, forks or a beam.
-float hit=smoothstep(0,.03,t)*(1-smoothstep(.09,.24,t));
+float core=min(min(hot.x,body.x-.02),-bite.x);
+// First drawings: a white star that stabs out of the floor.
+float hit=smoothstep(0,.02,t)*(1-smoothstep(.10,.17,t));
 if(hit>0)
 {
-  if(kind==0||kind==5||kind==3)
-  {
-    float2 o=p-float2(0,.35);
-    float q=atan2(o.y,o.x)*(kind==3?4.5:3.2)+Seed*40;
-    float spike=abs(frac(q)-.5)*2;
-    float reach=(.75+1.7*pow(spike,3)*(.55+.45*F.Hash(float2(floor(q),3))))*(.35+.65*smoothstep(0,.07,t));
-    float z=(reach-length(o))*hit;
-    float body=smoothstep(0,.04,z);
-    F.Heat=lerp(F.Heat,.62+.45*saturate(z*2),body); F.Cover=max(F.Cover,body); F.Near=max(F.Near,z);
-  }
-  if(kind==2||kind==5)
-  {
-    F.Streak(p,float2(.1,.15),float2(1.55,2.7),.30,hit);
-    F.Streak(p,float2(.1,.15),float2(2.3,1.0),.22,hit);
-    F.Streak(p,float2(-.1,.15),float2(-1.2,2.3),.20,hit);
-  }
-  if(kind==1||kind==4) F.Streak(p,float2(-.2,.2),float2(1.7,4.6),.34,hit);
+  float2 o=p-float2(0,.25);
+  float q=atan2(o.y,o.x)*(kind==3?1.45:1.15)+Seed*40;
+  float spike=1-abs(frac(q+.18*sin(q*2.1))-.5)*2;
+  float z=((.60+2.5*pow(1-spike,1.9)*(.18+.82*F.Hash(float2(floor(q+.5),3))))*(.5+.5*smoothstep(0,.06,t))-length(o))-4*(1-hit);
+  z=min(z*.5,p.y);
+  body.x=max(body.x,z); core=max(core,z);
 }
-// White cracks through the cooling ball.
-if(kind==2||kind==1)
+if((kind==1||kind==4)&&t<.30)
 {
-  float v=1-abs(2*F.Value(s*1.3+w*2.2+Seed*13-float2(0,t*.5))-1);
-  float crack=smoothstep(.945,.965,v)*smoothstep(.20,.34,t)*(1-smoothstep(.42,.62,age))*smoothstep(.10,.3,F.Near);
-  F.Heat=lerp(F.Heat,.95,crack);
+  // One beam shoots out at an angle.
+  float2 e=normalize(float2(.42,1));
+  float along=dot(p,e), off=abs(dot(p,float2(e.y,-e.x)));
+  float z=min(.20*(1-smoothstep(.10,.30,t))*(1-along*.12)-off,min(along,t*70-along));
+  body.x=max(body.x,z); core=max(core,z);
 }
-// Fire runs out along the floor.
-float run=1-exp(-t*5);
-float low=.05+.20*F.Value(float2(p.x*2.6+Seed*9,t*3));
-float sweep=min(low-p.y,(.6+1.8*run-abs(p.x))*.4)-.35*smoothstep(.25,.8,age);
-float skirt=smoothstep(0,.03,sweep);
-F.Heat=lerp(F.Heat,.86-.7*age,skirt*(1-F.Cover)); F.Cover=max(F.Cover,skirt); F.Near=max(F.Near,sweep);
-float3 color=F.Ramp(F.Heat);
-float frame=(1-smoothstep(2.25,2.58,abs(p.x)))*(1-smoothstep(4.25,4.75,p.y));
-// Burnt-out parts turn to thin soot instead of vanishing.
-float cover=F.Cover*lerp(1,.45,smoothstep(.16,.02,F.Heat));
-float haze=.55*exp(min(0,F.Near)*2.6)*(1-smoothstep(.30,.85,age))*smoothstep(0,.05,t)*(1-smoothstep(1.5,2.5,abs(p.x)))*(1-smoothstep(3.2,4.7,p.y));
-// Embers.
-float2 q=float2(p.x*1.9+Seed*8,p.y*1.9-t*2.6);
-q.x+=.5*sin(q.y*.8+t*2);
-float r=F.Hash(floor(q));
-float2 d=frac(q)-.5+float2(r-.5,frac(r*17)-.5)*.6;
-float ember=step(.60,r)*(1-smoothstep(.3,1,length(d*float2(13,8))))*smoothstep(.12,.3,t)*(1-smoothstep(.85,1,age));
-float solid=saturate(max(cover,ember));
-color=lerp(color,F.Ramp(.6),ember*(1-step(.5,F.Heat)));
-float total=solid+haze*(1-solid);
-float fade=frame*(1-smoothstep(.90,1,age));
-return float4((color*solid+F.Ramp(.40)*.55*haze*(1-solid))/max(total,.001),total*fade);
+// Everything stands on the floor in a shallow curve, not on a ruled line.
+float base=.05+.10*pow(abs(p.x)/1.7,2)+.05*F.Value(float2(p.x*3,Seed*9+F.Boil*.3));
+float ground=smoothstep(-.03,.05,p.y-base);
+// Paint: the body in one flat tone, soft creases between its balls, then the white part and its glow.
+float tone=lerp(lerp(.80,lerp(.43,.35,smoothstep(.8,1.5,d)),smoothstep(white,white+.45,d)),.80,gold*(1-smoothstep(.9,1.7,d)));
+// Burnt out: round dark smoke, lighter toward the crown of each ball.
+tone=lerp(tone,.13+.08*smoothstep(0,.5,body.z-body.w)*saturate(.35+p.y/tall)*(1-.6*die),smoothstep(.38,.66,age));
+float crease=1-smoothstep(0,.42,body.z-body.w+.22*(F.Value(p*3.1+Seed*17)-.4));
+tone-=crease*lerp(.04,.10,gold)*smoothstep(.22,.55,tone)+.07*(1-smoothstep(0,.16,body.x));
+// Smoke lumps catch the fire on top and stay dark in their creases.
+float dark=smoothstep(-.03,.10,soot.x)*smoothstep(white+.1,white+.6,d);
+float lump=.10+.13*smoothstep(.02,.30,soot.z-soot.w)*(1-die)+.05*smoothstep(.30,0,soot.x);
+tone=lerp(tone,lump,dark*(.65+.35*max(red,die)));
+float glow=F.Bleed(core,.10);
+glow*=smoothstep(-.35,-.02,core);
+float heat=max(tone,lerp(tone,.80,glow));
+heat=lerp(heat,1.0,smoothstep(-.015,.075,core));
+// The end tears open from below and thins out.
+float rag=F.Value(p*float2(1.5,.95)+float2(Seed*31,-t*1.1))*.65+F.Value(p*float2(3.4,2.2)+float2(5,-t*1.7))*.35;
+float all=max(body.x,soot.x)-1.15*smoothstep(.52,1,age)*(rag+.25*smoothstep(1.6,0,p.y));
+float solid=smoothstep(-.01,lerp(.035,.22,smoothstep(.45,.8,age)),all)*(1-.55*smoothstep(.55,.9,age));
+float3 color=F.Ramp(min(heat,.2+.9*edge));
+// Light spills into the air: yellow at the edge, orange, then red.
+float fire=max(body.x,core);
+float power=(1-smoothstep(.34,.72,age))*smoothstep(0,.04,t);
+float spill=F.Bleed(fire,.10)*.75+F.Bleed(fire,.42)*.38;
+float3 air=F.Ramp(lerp(.30,min(.66,tone+.02),F.Bleed(fire,.14)));
+spill=saturate(spill)*power;
+// Sparks fly off in arcs. Bright dot, soft glow.
+float spark=0;
+[loop] for(int s=0;s<11;++s)
+{
+  float4 k=F.Rand(s+120,Seed);
+  float u=t-.05-.5*k.z*step(.5,k.w);
+  if(u<0||u>.5+k.x) continue;
+  float a=3.14159*(.08+.84*k.x);
+  float2 c=float2(cos(a),sin(a))*(1.0+3.2*k.y)*(1-exp(-u*2.6))+float2(.12*sin(u*7+k.z*6),.5-1.1*u*u*.4);
+  float m=length(p-c), z=.030*(.5+k.w)*(1-smoothstep(.3+.6*k.x,.5+k.x,u));
+  spark=max(spark,max(smoothstep(z,z*.4,m),.45*exp(-m/(z*2.2+.001))*step(.004,z)));
+}
+spark*=1-solid*smoothstep(.74,.9,heat);
+float total=solid+spill*(1-solid);
+color=(color*solid+air*spill*(1-solid))/max(total,.001);
+color=lerp(color,F.Ramp(lerp(.50,.95,smoothstep(.30,.9,spark))),smoothstep(0,.45,spark)); total=max(total,spark);
+return float4(color,total*edge*ground*(1-smoothstep(.93,1,age)));
 """
 
-make('M_GroundFire', CODE, [('Born', 0.), ('Life', 3.), ('Ice', 0.), ('Seed', 0.), ('Kind', 0.), ('Heap', 0.)], uv, False)
+make('M_GroundFire', CODE, [('Born', 0.), ('Life', 3.), ('Ice', 0.), ('Seed', 0.), ('Kind', 0.), ('Heap', 0.)], uv, False, 30.)
 u.log('GROUNDFIRE_READY')

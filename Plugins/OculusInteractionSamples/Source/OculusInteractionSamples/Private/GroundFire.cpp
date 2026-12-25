@@ -16,7 +16,7 @@
 
 namespace
 {
-constexpr float FireLightPeak = 17500.f;  // The finisher uses 42000.
+constexpr float FireLightPeak = 9500.f;  // The room stays darker than the fire, or the fire looks pale.
 
 struct FFlameSheet
 {
@@ -148,7 +148,8 @@ void AGroundFire::Tick(float DeltaSeconds)
   // One smooth rise and fall with a slight waver. No strobing.
   const float Level = FMath::SmoothStep(0.f, .07f, Age + .02f) * (1.f - .45f * FMath::SmoothStep(.15f, .5f, Age)) *
       (1.f - FMath::SmoothStep(1.1f, BurnSeconds * .85f, Age));
-  Glow->SetWorldLocation(Base + Facing * 70. + FVector::UpVector * 75.);
+  // Behind the body, so it stands dark against the fire.
+  Glow->SetWorldLocation(Base - Facing * 85. + FVector::UpVector * 75.);
   Glow->SetIntensity(FireLightPeak * FMath::Min(Power, 1.2f) * Level * (.88f + .12f * FMath::Sin(Age * 13.f + Look)));
   Glow->SetVisibility(bBurning);
   if (!bSmoked && Age >= .9f)

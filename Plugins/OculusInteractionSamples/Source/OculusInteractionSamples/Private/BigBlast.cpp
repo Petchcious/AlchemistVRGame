@@ -174,7 +174,7 @@ void ABigBlast::Tick(float DeltaSeconds)
   // White flash, then steady fire that wavers slowly, swells with the column and dies down.
   const float Up = Since - PillarAt;
   float Level = FMath::SmoothStep(-.01f, .03f, Since) * (1.f - FMath::SmoothStep(.12f, .7f, Since));
-  Level = FMath::Max(Level, FMath::SmoothStep(0.f, .1f, Since) * (.17f + .025f * FMath::Sin(Since * 11.f) + .07f * FMath::SmoothStep(0.f, 1.f, Up)) *
+  Level = FMath::Max(Level, FMath::SmoothStep(0.f, .1f, Since) * (.122f + .008f * FMath::Sin(Since * 11.f) + .05f * FMath::SmoothStep(0.f, 1.f, Up)) *
       (1.f - FMath::SmoothStep(1.f, FireSeconds - PillarAt, Up)));
   if (bReplaced) Level = 0.f;
   // Gold while it flashes, deep orange while it burns.
