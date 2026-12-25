@@ -21,7 +21,9 @@ class AFireSentry : public AActor
   bool IsAirborne() const { return AirTime > 0.f; }
   void BraceForWave(float Seconds) { BraceTime = Seconds; }
   bool PopUp();
-  enum class ELaunch { Fire, Wall, Floor, Punch, Drop };
+  enum class ELaunch { Fire, Wall, Floor, Punch, Drop, Golem };
+  bool GetPinnedSnapPoint(FVector& Point) const;
+  bool ReservePinnedSnap(FVector& Point,FVector& Outward);
   void KnockAway(FVector Direction, ELaunch Mode = ELaunch::Fire);
   void Ignite(UMaterialInterface* Fire);
   void PulseFirelight(FVector Contact, bool bIce, bool bFinal);
@@ -42,6 +44,7 @@ class AFireSentry : public AActor
   FVector PinStart = FVector::ZeroVector;
   FVector PinNormal = FVector::ZeroVector;
   float PinTime = 0.f;
+  bool bGolemPunch = false;
   double PinInset = 0.;
   void PinToWall(const FHitResult& Hit);
   void UpdatePin(float Dt);

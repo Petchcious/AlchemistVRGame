@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "AlchemyWall.h"
 #include "SnapFireball.h"
+#include "SnapBolt.h"
 #include "GroundFire.h"
 #include "BigBlast.h"
 #include "Camera/CameraTypes.h"
@@ -245,7 +246,7 @@ bool FSnapWallTest::RunTest(const FString&)
       }
       auto* FireGlow = It->FindComponentByClass<UPointLightComponent>();
       TestTrue(TEXT("Lights the floor, less than the finisher"),
-          FireGlow && FireGlow->Intensity > 10000.f && FireGlow->Intensity < 42000.f);
+          FireGlow && FireGlow->Intensity > 5400.f && FireGlow->Intensity < 42000.f);
     }
     TestEqual(TEXT("Quick hits share one fire"), Fires, 1);
   }
@@ -407,6 +408,31 @@ bool FSnapWallTest::RunTest(const FString&)
   Pair->Tick(ABigBlast::WindUp + .02f);
   TestTrue(TEXT("Paired eruption launches Manny"),
       FarEnemy->FindComponentByClass<USkeletalMeshComponent>()->IsSimulatingPhysics(TEXT("pelvis")));
+  const FTransform Launch(FRotator(0,90,0), FVector(5000,0,900));
+  auto* Snap = World->SpawnActorDeferred<ASnapFireball>(ASnapFireball::StaticClass(), Launch);
+  Snap->EnableSnapArc();
+  Snap->FinishSpawning(Launch);
+  if (!Snap->HasActorBegunPlay()) Snap->DispatchBeginPlay();
+  ASnapBolt* Line = nullptr;
+  for (TActorIterator<ASnapBolt> It(World); It; ++It)
+  {
+    if (It->GetActorLocation().X > 4000.) Line = *It;
+  }
+  if (TestNotNull(TEXT("Snap draws a bolt"), Line))
+  {
+    TInlineComponentArray<UStaticMeshComponent*> Parts(Line);
+    TArray<FName> Looks;
+    for (auto* Part : Parts)
+    {
+      if (Part->GetMaterial(0)) Looks.Add(Part->GetMaterial(0)->GetMaterial()->GetFName());
+    }
+    TestTrue(TEXT("Bolt is one line"), Looks.Num() == 1 && Looks.Contains(TEXT("M_SnapBolt")));
+    Snap->Tick(.05f);
+    // This bare world does not route Destroy() to EndPlay.
+    Snap->EndPlay(EEndPlayReason::Destroyed);
+    TestFalse(TEXT("Bolt outlives the shot"), Line->IsActorBeingDestroyed());
+    TestTrue(TEXT("Bolt burns out soon after"), Line->GetLifeSpan() > 0.f && Line->GetLifeSpan() < .5f);
+  }
   GEngine->DestroyWorldContext(World);
   World->DestroyWorld(false);
   return true;

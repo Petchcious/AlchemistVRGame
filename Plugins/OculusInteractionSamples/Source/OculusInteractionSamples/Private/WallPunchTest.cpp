@@ -1,5 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "AlchemyBreak.h"
+#include "StoneTechnique.h"
+#include "BigBlast.h"
 #include "AlchemyWall.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
@@ -163,6 +165,103 @@ bool FPrisonSlamTest::RunTest(const FString&)
     if (Frame<115) return false;
     auto* Body=Victim->FindComponentByClass<USkeletalMeshComponent>();
     TestTrue(TEXT("Prisoner drops back into ragdoll"),Body->IsVisible() && Body->IsSimulatingPhysics(TEXT("pelvis")));
+    World->EndPlay(EEndPlayReason::Quit);
+    GEngine->DestroyWorldContext(World);
+    World->DestroyWorld(false);
+    return true;
+  }));
+  return true;
+}
+
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(FWallGolemTest,"Alchemy.Combat.WallGolem",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+void FWallGolemTest::GetTests(TArray<FString>& Names,TArray<FString>& Commands) const
+{
+  Names.Add(TEXT("Drop"));
+  Commands.Add(TEXT("Drop"));
+  Names.Add(TEXT("Snap"));
+  Commands.Add(TEXT("Snap"));
+  Names.Add(TEXT("LongSnap"));
+  Commands.Add(TEXT("LongSnap"));
+}
+
+bool FWallGolemTest::RunTest(const FString& Parameter)
+{
+  UWorld::InitializationValues Init;
+  Init.CreatePhysicsScene(true).ShouldSimulatePhysics(true).EnableTraceCollision(true)
+      .CreateNavigation(false).CreateAISystem(false);
+  UWorld* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+  GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+  World->InitializeActorsForPlay(FURL());
+  World->BeginPlay();
+  World->GetWorldSettings()->NotifyBeginPlay();
+  auto Surface=[&](UStaticMesh* Mesh,FTransform T)
+  {
+    auto* Owner=World->SpawnActor<AActor>();
+    auto* Part=NewObject<UStaticMeshComponent>(Owner);
+    Owner->SetRootComponent(Part);
+    Part->SetStaticMesh(Mesh);
+    Part->SetCollisionProfileName(TEXT("BlockAll"));
+    Part->SetWorldTransform(T);
+    Part->RegisterComponent();
+    return Part;
+  };
+  auto* Cube=LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Cube.Cube"));
+  Surface(Cube,FTransform(FQuat::Identity,FVector(0,0,-50),FVector(24,24,1)));
+  Surface(Cube,FTransform(FQuat::Identity,FVector(-350,0,150),FVector(1,24,3)));
+  auto* Panel=Surface(LoadObject<UStaticMesh>(nullptr,TEXT("/Game/FMATunnel/SM_FT_Wall.SM_FT_Wall")),
+      FTransform(FRotator(0,-90,0),FVector(-100,400,0)));
+  auto* Victim=World->SpawnActor<AFireSentry>(FVector(0,0,135),FRotator(0,180,0));
+  auto* Caster=World->SpawnActor<AIsdkSamplePawnClass>(FVector(-240,-400,0),FRotator::ZeroRotator);
+  Caster->SetActorTickEnabled(false);
+  Victim->SetOwner(Caster);
+  Caster->Sentries.Add(Victim);
+  auto* View=NewObject<UCameraComponent>(Caster);
+  View->SetWorldLocation(FVector(-240,Parameter==TEXT("LongSnap") ? -990 : -400,165));
+  View->RegisterComponent();
+  const bool Snap=Parameter!=TEXT("Drop");
+  FHitResult Touch;
+  TestTrue(TEXT("Left wall touched"),World->LineTraceSingleByChannel(Touch,FVector(-230,-400,120),
+      FVector(-330,-400,120),ECC_Visibility));
+  const auto* Recipe=FAlchemyRecipe::Resolve(EAlchemyPose::Break,EAlchemyPose::Prison);
+  TestTrue(TEXT("Wall fist cast"),Recipe && AStoneTechnique::CastAt(*Caster,*Recipe,Touch,
+      FVector(-240,-400,165),FVector::RightVector));
+  ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this,World,Victim,Panel,Caster,View,Snap,Frame=0,Point=FVector::ZeroVector]() mutable
+  {
+    World->Tick(LEVELTICK_All,.015f);
+    ++Frame;
+    if (!IsValid(Victim)) { AddError(TEXT("Golem target removed before slam")); return true; }
+    if (Frame==12) TestFalse(TEXT("No hit during windup"),Victim->IsDefeated());
+    if (Frame==66)
+    {
+      TestTrue(TEXT("Opposite tunnel panel dented"),!Panel->IsVisible() && Panel->IsQueryCollisionEnabled());
+      TestTrue(TEXT("Golem victim pinned"),Victim->FindComponentByClass<UVRMannequin>()->IsVisible());
+    }
+    if (Frame==116)
+    {
+      TestTrue(TEXT("Pinned torso remains targetable"),Victim->GetPinnedSnapPoint(Point));
+      if (Snap)
+      {
+        View->SetWorldRotation((Point-View->GetComponentLocation()).Rotation()+FRotator(0,9,0));
+        TestTrue(TEXT("Single assisted snap"),Caster->TrySnap(View->GetComponentLocation()+FVector(40,20,-25),false));
+      }
+    }
+    if (Snap && Frame==162)
+    {
+      int32 Blasts=0;
+      for (TActorIterator<ABigBlast> It(World); It; ++It)
+      {
+        ++Blasts;
+        TestTrue(TEXT("Blast at embedded torso"),FVector::Dist(Point,It->GetActorLocation())<5.);
+      }
+      TestEqual(TEXT("One wall finisher"),Blasts,1);
+      TestTrue(TEXT("Blast ejects ragdoll"),Victim->FindComponentByClass<USkeletalMeshComponent>()->IsVisible());
+    }
+    if (Frame<195) return false;
+    TestFalse(TEXT("No target after release"),Victim->GetPinnedSnapPoint(Point));
+    auto* Body=Victim->FindComponentByClass<USkeletalMeshComponent>();
+    TestTrue(TEXT("Golem victim drops"),Body->IsVisible() && Body->IsSimulatingPhysics(TEXT("pelvis")));
     World->EndPlay(EEndPlayReason::Quit);
     GEngine->DestroyWorldContext(World);
     World->DestroyWorld(false);

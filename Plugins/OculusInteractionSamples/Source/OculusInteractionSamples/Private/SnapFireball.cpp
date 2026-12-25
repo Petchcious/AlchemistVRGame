@@ -1,4 +1,5 @@
 #include "SnapFireball.h"
+#include "SnapBolt.h"
 #include "AlchemyWall.h"
 #include "WallSpike.h"
 #include "StonePrison.h"
@@ -185,10 +186,8 @@ ASnapFireball::ASnapFireball()
       TEXT("/Game/Gloves/M_SnapFire.M_SnapFire"));
   Fire = FlameAsset.Object;
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> BlueAsset(TEXT("/Game/Gloves/M_SnapFireBlue.M_SnapFireBlue"));
-  static ConstructorHelpers::FObjectFinder<UMaterialInterface> ArcAsset(TEXT("/Game/Gloves/M_FlashFilament.M_FlashFilament"));
   static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneAsset(TEXT("/Engine/BasicShapes/Plane.Plane"));
   BlueFire = BlueAsset.Object;
-  Arc = ArcAsset.Object;
   Plane = PlaneAsset.Object;
   static ConstructorHelpers::FObjectFinder<USoundBase> Blast(TEXT("/Game/Gloves/FireSFX/S_FireExplosionBlastClip.S_FireExplosionBlastClip"));
   static ConstructorHelpers::FObjectFinder<USoundBase> Medium(TEXT("/Game/Gloves/FireSFX/S_FireExplosionMedium02.S_FireExplosionMedium02"));
@@ -231,7 +230,7 @@ void ASnapFireball::BeginPlay()
   {
     return;  // Only drives the chain; Tick spawns every effect.
   }
-  if (bSnapArc && Arc && Plane)
+  if (bSnapArc)
   {
     constexpr float BlueChance = 0.25f;
     const bool bBlue = BlueFire && FMath::FRand() < BlueChance;
@@ -240,18 +239,13 @@ void ASnapFireball::BeginPlay()
       Fire = BlueFire;
     }
     ArcData = FLinearColor(0.f, bBlue ? 1.f : 0.f, FMath::FRand() * 2.f * PI);
-    ArcInstance = UMaterialInstanceDynamic::Create(Arc, this);
-    ArcInstance->SetScalarParameterValue(TEXT("Born"), GetWorld()->GetTimeSeconds());
-    ArcInstance->SetScalarParameterValue(TEXT("Ice"), ArcData.G);
-    ArcInstance->SetScalarParameterValue(TEXT("Seed"), ArcData.B);
-    TrailStart = GetActorLocation();
-    Ribbon = CreateTrail();
+    Bolt = ASnapBolt::Strike(*GetWorld(), GetActorLocation(), bBlue, ArcData.B);
   }
   if (AActor* Flash = SpawnFlash(*GetWorld(), GetActorLocation(), 0.24f))
   {
     AddFireSprite(*Flash, Fire, FVector::ZeroVector, 13.0f * Power, 0.24f, true);
   }
-  AddFireSprite(*this, Fire, FVector::ZeroVector, (ArcInstance ? 7.f : 32.f) * Power, GetFlightDuration(), false);
+  AddFireSprite(*this, Fire, FVector::ZeroVector, (bSnapArc ? 7.f : 32.f) * Power, GetFlightDuration(), false);
 
   // Snap shots stay silent in flight: only the snap and the blast are heard.
   if (!bSnapArc)
@@ -267,17 +261,14 @@ void ASnapFireball::BeginPlay()
   }
 }
 
-UStaticMeshComponent* ASnapFireball::CreateTrail()
+void ASnapFireball::EndPlay(const EEndPlayReason::Type Reason)
 {
-  auto* Trail = NewObject<UStaticMeshComponent>(this);
-  Trail->SetupAttachment(GetRootComponent());
-  Trail->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-  Trail->SetCastShadow(false);
-  Trail->SetStaticMesh(Plane);
-  Trail->SetMaterial(0, ArcInstance);
-  Trail->SetVisibility(false);
-  Trail->RegisterComponent();
-  return Trail;
+  if (Reason == EEndPlayReason::Destroyed)
+  {
+    if (Bolt.IsValid()) Bolt->Land();
+    if (SecondBolt.IsValid()) SecondBolt->Land();
+  }
+  Super::EndPlay(Reason);
 }
 
 void ASnapFireball::LockOn(const FBarrageMark& Mark, FVector From, float InVolume)
@@ -318,6 +309,8 @@ void ASnapFireball::BeginFinish(FVector Center, FVector Front)
   // Hold only the projectile, never the VR camera or the simulation.
   SetActorHiddenInGame(true);
   SetActorLocation(Center);
+  if (Bolt.IsValid()) Bolt->Land();
+  if (SecondBolt.IsValid()) SecondBolt->Land();
   FinishDelay = ABigBlast::WindUp;
   // Leftover fire of the last hit would light up the dark frame.
   for (TActorIterator<AGroundFire> It(GetWorld()); It; ++It)
@@ -358,39 +351,24 @@ bool ASnapFireball::JoinSnap(FVector OtherHand)
   JoinEnd = FlightTime + .072f;
   ExtraFlightTime += FMath::Max(0.f, JoinEnd - JoinStart - float(Ahead)/GetFlightSpeed());
   bPaired = true;
-  if (ArcInstance)
+  SecondBolt = ASnapBolt::Strike(*GetWorld(), OtherHand, ArcData.G > .5f, ArcData.B + .37f);
+  if (AActor* Spark = SpawnFlash(*GetWorld(), OtherHand, .18f))
   {
-    SecondTrail = CreateTrail();
-    if (AActor* Spark = SpawnFlash(*GetWorld(), OtherHand, .18f))
-      AddFireSprite(*Spark, Fire, FVector::ZeroVector, 13.f, .18f, true);
+    AddFireSprite(*Spark, Fire, FVector::ZeroVector, 13.f, .18f, true);
   }
   return true;
 }
 
-void ASnapFireball::DrawTrail(UStaticMeshComponent* Trail, FVector From, FVector To)
-{
-  const FVector Delta = To - From;
-  const float Length = Delta.Size();
-  if (Length < .01f) { Trail->SetVisibility(false); return; }
-  const FVector Mid = (From + To)*.5;
-  const auto* Camera = UGameplayStatics::GetPlayerCameraManager(this,0);
-  const FVector Eye = Camera ? Camera->GetCameraLocation()-Mid : FVector::UpVector;
-  const FQuat Rotation = FRotationMatrix::MakeFromXZ(Delta.GetSafeNormal(),Eye.GetSafeNormal()).ToQuat();
-  Trail->SetWorldTransform(FTransform(Rotation,Mid,FVector(Length*.01f,FMath::Min(.82f,Length*.006f),1)));
-  Trail->SetVisibility(true);
-}
-
 void ASnapFireball::UpdateArc()
 {
-  const FVector Tip = GetActorLocation();
-  const FVector ToStart = (TrailStart-Tip).GetClampedToMaxSize(245.);
-  DrawTrail(Ribbon,Tip+ToStart,Tip);
-  if (SecondTrail && JoinEnd > JoinStart)
+  if (Bolt.IsValid()) Bolt->Reach(GetActorLocation());
+  if (SecondBolt.IsValid() && JoinEnd > JoinStart)
   {
     const float Alpha = FMath::Clamp((FlightTime-JoinStart)/(JoinEnd-JoinStart),0.f,1.f);
-    DrawTrail(SecondTrail,SecondOrigin,FMath::Lerp(SecondOrigin,JoinPoint,Alpha));
+    SecondBolt->Reach(FMath::Lerp(SecondOrigin,JoinPoint,Alpha));
   }
 }
+
 float ASnapFireball::GetFlightDuration() const
 {
   if (bSnapArc && !bHostile) return FlightDuration * .5f + ExtraFlightTime;
@@ -434,7 +412,7 @@ void ASnapFireball::Tick(float DeltaSeconds)
       if (auto* Victim = FinisherTarget.Get())
       {
         Victim->PulseFirelight(Front, ArcData.G > .5f, true);
-        Victim->LaunchRagdoll(GetActorForwardVector());
+        Victim->LaunchRagdoll(WallRelease.IsZero() ? GetActorForwardVector() : WallRelease);
       }
       Destroy();
     }
@@ -469,8 +447,17 @@ void ASnapFireball::Tick(float DeltaSeconds)
   if (GetWorld()->SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_Visibility,
                                        FCollisionShape::MakeSphere(6.0f * Power), Query))
   {
+    if (Bolt.IsValid()) Bolt->Reach(Hit.Location);
     // A snap on the exposed head counts as a hit on the same prison.
     auto* Captive=Cast<AFireSentry>(Hit.GetActor());
+    FVector PinnedPoint;
+    if (Captive && bSnapArc && !bHostile && Captive->ReservePinnedSnap(PinnedPoint,WallRelease))
+    {
+      FinisherTarget=Captive;
+      Power=1.f;
+      BeginFinish(PinnedPoint,PinnedPoint+WallRelease*18.);
+      return;
+    }
     auto* Cage=Captive ? Captive->GetPrison() : Cast<AStonePrison>(Hit.GetActor());
     if (Cage && bSnapArc && !bHostile)
     {
@@ -570,15 +557,16 @@ void ASnapFireball::Tick(float DeltaSeconds)
   {
     SetActorRotation((AimPoint-End).Rotation());
   }
-  if (!bJoining && SecondTrail && SecondTrail->IsVisible()) SecondTrail->SetVisibility(false);
-  if (ArcInstance)
-  {
-    UpdateArc();
-  }
+  UpdateArc();
   if (bJoining && FlightTime >= JoinEnd - UE_SMALL_NUMBER)
   {
     JoinEnd = 0.f;
-    TrailStart = End;
+    // Both bolts end where they meet. One carries on from there on the same clock.
+    ASnapBolt* Joined = SecondBolt.IsValid() ? ASnapBolt::Strike(*GetWorld(), End, ArcData.G > .5f, ArcData.B + .71f, SecondBolt.Get()) : nullptr;
+    if (Bolt.IsValid()) Bolt->Land();
+    if (SecondBolt.IsValid()) SecondBolt->Land();
+    Bolt = Joined;
+    SecondBolt = nullptr;
     if (AActor* Spark = SpawnFlash(*GetWorld(), End, .115f))
     {
       AddFireSprite(*Spark, Fire, FVector::ZeroVector, 23.f, .115f, true);

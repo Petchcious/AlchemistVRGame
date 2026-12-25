@@ -36,6 +36,10 @@ class ASnapFireball : public AActor
   ASnapFireball();
   void EnableSnapArc(bool bDouble = false) { bSnapArc = true; bPaired = bDouble; }
   bool JoinSnap(FVector OtherHand);
+  void ExtendToPin(float Distance)
+  {
+    ExtraFlightTime=FMath::Max(0.f,Distance/GetFlightSpeed()-GetFlightDuration());
+  }
   // Follows a barrage mark. Call before BeginPlay. Volume below 1 keeps volleys from clipping.
   void LockOn(const FBarrageMark& Mark, FVector From, float InVolume = 1.f);
   bool IsHostile() const { return bHostile; }
@@ -45,6 +49,7 @@ class ASnapFireball : public AActor
   // Sets off loose sulfur around Point, nearest first. Returns false when there is none.
   static bool DetonateSulfur(AActor& Source, const FVector& Point, float Radius, float Delay = 0.f);
   virtual void BeginPlay() override;
+  virtual void EndPlay(const EEndPlayReason::Type Reason) override;
   virtual void Tick(float DeltaSeconds) override;
   // Call before BeginPlay (deferred spawn). 1 is the finger-snap fireball.
   void SetPower(float InPower) { Power = FMath::Max(0.1f, InPower); }
@@ -72,17 +77,16 @@ class ASnapFireball : public AActor
   FBarrageMark Lock;
   float Volume = 1.f;
   TWeakObjectPtr<class AFireSentry> FinisherTarget;
+  FVector WallRelease=FVector::ZeroVector;
   UPROPERTY()
   TObjectPtr<UMaterialInterface> ImpactMaterial;
   void UpdateArc();
-  UStaticMeshComponent* CreateTrail();
-  void DrawTrail(UStaticMeshComponent* Trail, FVector From, FVector To);
-  UPROPERTY()
-  TObjectPtr<UStaticMeshComponent> SecondTrail;
+  // The bolts outlive the shot, so its last light still shows after a hit.
+  TWeakObjectPtr<class ASnapBolt> Bolt;
+  TWeakObjectPtr<class ASnapBolt> SecondBolt;
   FVector SecondOrigin = FVector::ZeroVector;
   FVector JoinPoint = FVector::ZeroVector;
   FVector AimPoint = FVector::ZeroVector;
-  FVector TrailStart = FVector::ZeroVector;
   float JoinStart = 0.f;
   float JoinEnd = 0.f;
   float ExtraFlightTime = 0.f;
@@ -94,13 +98,7 @@ class ASnapFireball : public AActor
   UPROPERTY()
   TObjectPtr<UMaterialInterface> BlueFire;
   UPROPERTY()
-  TObjectPtr<UMaterialInterface> Arc;
-  UPROPERTY()
   TObjectPtr<UStaticMesh> Plane;
-  UPROPERTY()
-  TObjectPtr<UMaterialInstanceDynamic> ArcInstance;
-  UPROPERTY()
-  TObjectPtr<UStaticMeshComponent> Ribbon;
 
   UPROPERTY()
   TObjectPtr<UMaterialInterface> Fire;

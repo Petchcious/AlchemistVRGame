@@ -221,12 +221,39 @@ void AFireSentry::PinToWall(const FHitResult& Hit)
   PinInset = FMath::Clamp(Gap-(Recessed ? 5. : 13.),0.,FMath::Max(0.,MaxSink));
   MotionTime = 0.f;
   PinTime = .78f+.15f*Force;
+  if (bGolemPunch)
+  {
+    // The root stays at the original spawn point. Aim just outside the solid dent.
+    PinTime=1.8f;
+    Target->SetCapsuleSize(32.f,58.f);
+    Target->SetWorldLocationAndRotation(Pivot+PinNormal*(16.-Gap),
+        FQuat::FindBetweenNormals(FVector::UpVector,Tangent.GetSafeNormal(UE_SMALL_NUMBER,FVector::UpVector)));
+    Target->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+  }
   Ragdoll->SetVisibility(false);
   Ragdoll->SetAllBodiesSimulatePhysics(false);
   Ragdoll->SetSimulatePhysics(false);
   Ragdoll->SetCollisionEnabled(ECollisionEnabled::NoCollision);
   Ragdoll->SetComponentTickEnabled(false);
   Manny->SetVisibility(true);
+}
+
+bool AFireSentry::GetPinnedSnapPoint(FVector& Point) const
+{
+  if (!bGolemPunch || PinTime<=0.f) return false;
+  Point=Target->GetComponentLocation();
+  return true;
+}
+
+bool AFireSentry::ReservePinnedSnap(FVector& Point,FVector& Outward)
+{
+  if (!GetPinnedSnapPoint(Point)) return false;
+  // Keep the captured pose through the fire windup, even on the last frame.
+  PinTime=0.f;
+  Target->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+  Outward=PinNormal;
+  SetLifeSpan(4.f);
+  return true;
 }
 
 void AFireSentry::UpdatePin(float Dt)
@@ -238,6 +265,7 @@ void AFireSentry::UpdatePin(float Dt)
   Manny->SetWorldLocation(PinStart+PinNormal*Out-FVector::UpVector*(Slip*11.));
   if (PinTime<=0.f)
   {
+    Target->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Manny->RefreshBoneTransforms();
     LaunchRagdoll(PinNormal,ELaunch::Drop);
   }
@@ -247,6 +275,8 @@ void AFireSentry::KnockAway(FVector Direction, ELaunch Mode)
 {
   if (bDefeated) return;
   RegisterSnap(true);
+  bGolemPunch=Mode==ELaunch::Golem;
+  if (bGolemPunch) Mode=ELaunch::Punch;
   if (Mode==ELaunch::Punch)
   {
     StoneVelocity = Direction;

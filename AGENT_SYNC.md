@@ -583,3 +583,58 @@ $project = (Resolve-Path MetaIsdkSample.uproject).Path
 - Public/AlchemyRecipe.h: new FSteadySign per hand (0.15 s to settle, 0.3 s of lost tracking / None / Point tolerated). FAlchemyCombination holds First 0.15 s, Change 0.30 s, Palms (Great Wall) 0.45 s, after the signs settled. Old rings stay until the new pair is certain. Reach grace, tracking grace and 5 s timeout unchanged.
 - Private/GestureCasting.cpp: ReadPose(Fingers, Held) loosens limits by 0.07 for the held sign. Point counts as cancel from 0.15 s, still completes at 0.35 s. Console `Alchemy.RingHold` (default 1, 0.25-3) scales the hold times live. Punches still use the raw fist, no added delay.
 - Private/RingTest.cpp holds signs over real frames and checks passing signs, jitter, clap and short point. Pending headset: does 0.45 s for a changed recipe feel right.
+
+## 2026-12-25 | Preserve mixed recipe on floor reach
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Public/AlchemyRecipe.h and IsdkSamplePawnClass.h, Private/GestureCasting.cpp. FAlchemyFloorReach stores the height of each palm at confirmation. ProcessCasting checks for ~10 cm of descending movement over a floor. Hold the stable recipe and both ring colors for up to 1.8 seconds, even if the other hand disappears. A 14 cm lift or return near starting height exits early. Contact still requires tracking. Existing 5 s cast deadline, pointing cancel, two-hand recipe timing and wall reach remain.
+- Console Alchemy.FloorReach 1.8 adjusts seconds live (0 to disable, max 4). Alchemy.RingHold remains separate.
+- Private/RingTest.cpp exercises 1.6 s descent and opening a fist on either side, missing partner, lift and change, expiry and cancel. Win64 Development editor built, 13/13 Alchemy tests passed in FMATunnel. Pending actual headset reach timing.
+
+## 2026-12-25 | Preserve mixed recipe on wall reach
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Public/AlchemyRecipe.h and IsdkSamplePawnClass.h, Private/GestureCasting.cpp. ProcessCasting uses FAlchemySurfaceReach for floor and wall. Either palm approaching a valid wall by 10 cm with a wall within 110 cm holds the confirmed pair and ring colors for CounterWall or StoneWave. Retract 14 cm or return within 4 cm of baseline to reselect. Point cancel and overall cast deadline still apply.
+- Alchemy.WallReach 1.8 sets seconds independently of Alchemy.FloorReach (0 disables extended wall hold, max 4).
+- Private/RingTest.cpp covers withdrawal, opening hand, missing partner and 1.4 s approach followed by StoneWave contact. Win64 Development OculusInteractionSamples built, Alchemy 13/13 passed. Verify timing on headset in FMATunnel.
+
+## 2026-12-25 | Fire repainted: masses and bleeding light instead of contour lines | Claude Code
+- User was still not happy with the fire next to "Mustang Vs Envy.mp4". Measured against the clip: 3-5 % of the clip's bright fire lies on a hard line, ours had 8-26 % (every puff had its own rim, which read as marble or fried egg). The clip also has light bleeding over every edge, one white mass with a red-orange body below it, a dark room, enemies as silhouettes and drawings held on twos.
+- Tools/FireFX/toon_fire.py: new FToon (Ball unions with scalloped rims, Bleed, Ramp, Curl) and soften() (DepthFade, so sheets fade into floor and walls). import_ground_fire.py, import_big_blast.py redrawn, 24 then 12 drawings a second. Column is a smooth beam that thins out. New import_snap_fire.py repaints M_SnapFire and M_SnapFireBlue (enemy fireballs, burning bodies); shapes unchanged. No spirals or rings: the user dislikes them.
+- GroundFire.cpp: glow 9500 lm (was 17500), behind the body. BigBlast.cpp: steady light .122 (was .17). SnapWallTest.cpp light floor scaled the same way (5400).
+- Built on top of the floor and wall reach work, tested together. Frame time with an extra 4128x2208 capture is the same as with the old fire. Headset look, Quest (DepthFade without mobile HDR) not checked.
+
+## 2026-12-25 | Ring glow during reach
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/GestureCasting.cpp, ShowCombination. ReachGlow uses SurfaceReach.Elapsed for a 0.22 s highlight then steady inner +1.15 and outer +1.9 Glow while a recipe is held on floor or wall reach. Preserves existing colors, cancel and casting timing.
+- Private/RingTest.cpp checks both hands on floor and wall, expiry and withdrawal. Win64 Development OculusInteractionSamples built. Alchemy 13/13 passed. Check perceived brightness in FMATunnel VR Preview.
+
+## 2026-12-25 | Fire moves on every frame | Claude Code
+- User: the blast frame rate is too low. Cause was the held drawings (24 then 12 a second) from the repaint above. M_GroundFire, M_BigBlast, M_CurlSmoke now use continuous time, M_SnapFire and M_SnapFireBlue too (were 24 a second). Do not bring held drawings back.
+- Also smoothed what the holds had hidden: the red dome that vanished in one frame as the star ends, small white leftovers popping, tone and shadow jumping between the three bursts of the big blast. Fewer sparks, early out at empty sheet corners.
+- Materials and Tools/FireFX only, no C++. 13/13 Alchemy tests in the real project. Big blast still costs 4-5 ms more than idle with an extra 4128x2208 capture on an RTX 4060, same as before. Headset frame rate not checked.
+
+## 2026-12-25 | Reach confirmation and fade
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/GestureCasting.cpp and Public/IsdkSamplePawnClass.h. ProcessCasting plays Content/Inventory/S_ReachSeal.uasset once via PlaySound2D on entry into a confirmed floor or wall reach. ShowCombination fades the added glow to baseline over the last 35% capped at 0.5 s, using the earlier of the surface timeout and the 5 s cast deadline.
+- Private/RingTest.cpp verifies asset loading and partial glow on both surfaces before timeout. Win64 Development module built, Alchemy 13/13 passed with -nosound. Check cue level and timing during VR Preview in FMATunnel.
+
+## 2026-12-25 | Complete the ten two-hand recipes
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Public/AlchemyRecipe.h Resolve and Private/GestureCasting.cpp ExecuteRecipe. Four new mirrored floor-only pairs. Fist + V = cyan Stone Spear, fist + three = amber Stone Golem, V + three = crimson Stone Guillotine, three + three = lime Grand Prison. Clap, hold signs, face a standing enemy and touch floor with either hand.
+- Private/StoneTechnique.h and .cpp CastAt, Build, Strike, Tick. Forward target assist within 12.5 m of touch, line-of-sight and grounded checks. Spear pierces aligned targets until cover, segmented fist launches upwards, paired slabs converge on the target, group seals capture up to five with AStonePrison. Animated sigils, procedural stone meshes and dust. Reuses S_WallRise, S_PillarBurst and S_AlchemyClap with per-spell timing and pitches. Private/TunnelWaves.cpp ClearWave removes owned transient strikes.
+- Private/RingTest.cpp checks 10 mirrored formulas, actual floor casts, audio asset presence, lined-up and rear enemies and effect cleanup. Win64 Development module built, Alchemy 13/13 passed (-nosound). Pending headset review of VFX, cue mix, target selection and environmental clearance.
+
+## 2026-12-25 | Four new recipes on tunnel walls
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Public/AlchemyRecipe.h Resolve allows both ground and wall reach. Private/StoneTechnique.h/.cpp CastAt projects the target chest back to the touched wall, validates the panel, and keeps the lane clear of the player. Tick carries a seal from hand to exit. Spear strikes across the corridor, guillotine closes across the wall normal, Grand Prison binds up to five grounded targets. Golem grows a forearm from the wall and Strike uses ELaunch::Punch at 2100 for physical contact, pin and release. Floor uppercut unchanged. Requires an eligible level wall and actual opposite static collision for a pin.
+- Private/RingTest.cpp covers retained wall gestures for all four and existing ground casts. Private/WallPunchTest.cpp Alchemy.Combat.WallGolem simulates collision with SM_FT_Wall, dent, hold and ragdoll release. Win64 Development module built. 14/14 Alchemy passed (-nosound). Pending headset checks on both sides and recessed sections.
+
+## 2026-12-25 | Stone Golem wall snap finisher
+- Plugins/OculusInteractionSamples/Source/OculusInteractionSamples/Private/StoneTechnique.cpp and FireSentry.h/.cpp. ELaunch::Golem uses punch physics but opens a torso query capsule for 1.8 s only on a real wall pin. GetPinnedSnapPoint and ReservePinnedSnap consume one hit without re-counting a defeat. Unused pins drop normally.
+- Private/IsdkSamplePawnClass.cpp, Public/IsdkSamplePawnClass.h, Private/SnapFireball.h/.cpp. TrySnap assists a visible pinned torso near gaze with clear hand path, extends only assisted shot range. BeginFinish at torso and eject along wall normal after windup.
+- Private/WallPunchTest.cpp. Alchemy.Combat.WallGolem.Drop, Snap and LongSnap verify actual panel, unassisted release, one blast at torso, ragdoll and >10 m shot. Win64 Development module built, 16/16 Alchemy passed (-nosound). Pending headset timing check.
+
+## 2026-12-25 | Snap fire line blinks and breaks | Claude Code
+- User: in D:/Anohi/SnapShot.mp4 the fire line of a snap blinks and is broken up; ours was one unbroken wave that only dimmed.
+- New Private/SnapBolt.h/.cpp (ASnapBolt: Strike, Reach, Land, Warm) with M_SnapBolt (hand to target) and M_SnapSpark (star, then forks around the fingers), made by Tools/FireFX/import_snap_bolt.py. Three lights at 0-.07, .115-.185 and .23-.31 s, fully dark in between, a new and more broken drawing each time. Never more than three per snap (photosensitivity). The shape is laid out in view angle, so it does not stretch with distance.
+- Private/SnapFireball.h/.cpp: ribbons and the 13 cm hand sprite of a snap replaced by ASnapBolt, which outlives the shot. A joined second hand gets its own bolt; one carries on from the junction. M_FlashFilament is unchanged and still used by GestureCasting and WallSpike.
+- Private/IsdkSamplePawnClass.cpp BeginPlay: ASnapBolt::Warm, otherwise the first snap of a session missed its first light while shaders loaded.
+- Private/SnapWallTest.cpp checks the bolt. Win64 Development module built, 16/16 Alchemy passed (-nosound). Headset look not checked.
+
+## 2026-12-25 | Snap spark back to the old one | Claude Code
+- User: no star at the fingers, use the earlier spark. The blinking line to the target stays.
+- M_SnapSpark and its sheet in Private/SnapBolt.h/.cpp and Tools/FireFX/import_snap_bolt.py are removed. Private/SnapFireball.cpp again puts the 13 cm M_SnapFire sprite on the snapping hand (.24 s) and on a joined second hand (.18 s). Supersedes those parts of the entry above.
+- Private/SnapWallTest.cpp checks that the bolt is one line. Win64 Development module built, 16/16 Alchemy passed (-nosound). Headset look not checked.

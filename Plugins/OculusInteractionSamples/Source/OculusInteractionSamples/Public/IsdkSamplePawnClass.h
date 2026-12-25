@@ -104,7 +104,7 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   };
 
   TArray<FTrackedSnapHand> TrackedSnapHands;
-  void LaunchSnap(const FTransform& Shot, bool bLeft);
+  void LaunchSnap(const FTransform& Shot, bool bLeft, float PinDistance=0.f);
   TWeakObjectPtr<class ASnapFireball> RecentSnap;
   double PendingUntil = 0.;
   bool bPendingLeft = false;
@@ -158,6 +158,7 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   FPunchMotion Punches[2];
   bool TryCounter(const FCastHand& Hand, const FPunchMotion& Motion, FVector View);
   friend class FWallPunchTest;
+  friend class FWallGolemTest;
   void ProcessCasting(const FCastHand (&Hands)[2], float Dt);
   void InitCastRings();
   void ShowCombination(const FCastHand (&Hands)[2], FVector Eye, bool bCancel);
@@ -173,6 +174,7 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
   UPROPERTY(Transient)
   TObjectPtr<UStaticMeshComponent> TouchPreview;
   FAlchemyCombination Combination;
+  FAlchemySurfaceReach SurfaceReach;
   const FAlchemyRecipe* DisplayedRecipe = nullptr;
   FVector PreviousPalmsCast[2] = {};
   bool bSampledPalm[2] = {};
@@ -267,6 +269,9 @@ class OCULUSINTERACTIONSAMPLES_API AIsdkSamplePawnClass : public APawn, public I
 
   UPROPERTY(Transient)
   TObjectPtr<USoundBase> CircleEquipSound;
+
+  UPROPERTY(Transient)
+  TObjectPtr<USoundBase> ReachSealSound;
 
   UPROPERTY(Transient)
   TObjectPtr<USoundBase> CircleFizzleSound;

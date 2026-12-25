@@ -10,6 +10,7 @@
 #include "IsdkSamplePawnClass.h"
 #include "WallSpike.h"
 #include "StonePrison.h"
+#include "StoneTechnique.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/DirectionalLightComponent.h"
@@ -41,7 +42,7 @@ bool FCombinationTest::RunTest(const FString&)
       if (Recipe) Unique.Add(Recipe->Spell);
       if (Left==P::None || Left==P::Point) TestNull(TEXT("Incomplete and cancel poses never cast"),Recipe);
     }
-  TestEqual(TEXT("Six distinct formulas"),Unique.Num(),6);
+  TestEqual(TEXT("Ten distinct formulas"),Unique.Num(),10);
   const auto* Wave=FAlchemyRecipe::Resolve(P::Attack,P::Create);
   const auto* Counter=FAlchemyRecipe::Resolve(P::Break,P::Create);
   for (float Hz : {36.f,72.f,90.f,120.f})
@@ -137,6 +138,13 @@ bool FRingTest::RunTest(const FString&)
     TestTrue(TEXT("Circle accepts tint"),Mat && Mat->GetVectorParameterValue(FMaterialParameterInfo(TEXT("Color")),Value));
     return Value;
   };
+  const auto Glow=[&](int32 Ring)
+  {
+    auto* Mat=Cast<UMaterialInstanceDynamic>(Player->CastRings[Ring]->GetMaterial(0));
+    float Value=0.f;
+    TestTrue(TEXT("Circle accepts glow"),Mat && Mat->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Glow")),Value));
+    return Value;
+  };
   Player->LoadStarterInventory();
   TestEqual(TEXT("Sulfur pocket only"), Bag->GetSlots(EInventoryPocket::Pouch).Num(),1);
   TestNull(TEXT("No ring required"),Bag->GetActiveCircle());
@@ -154,6 +162,7 @@ bool FRingTest::RunTest(const FString&)
       Player->ReadPose(Loose,Pose::Prison)==Pose::Prison);
   TestTrue(TEXT("Clear sign beats the held one"),Player->ReadPose(FVector4(.6,.5,.6,.54),Pose::Create)==Pose::Break &&
       Player->ReadPose(FVector4(1.2,1.3,1.1,.9),Pose::Break)==Pose::Create);
+  TestTrue(TEXT("Reach cue loaded"),Player->ReachSealSound!=nullptr);
   TestTrue(TEXT("Unlock and cancel cues loaded"),Player->CircleEquipSound && Player->CircleFizzleSound);
   const auto Hand=[](FVector P,Pose Type){ return Input{true,P,P,P,P,Type}; };
   const auto Step=[&](Input Left,Input Right,float Dt=.06f)
@@ -186,11 +195,10 @@ bool FRingTest::RunTest(const FString&)
   Step(Idle,Open,.5f);
   TestTrue(TEXT("One hand alone cannot cast"),Player->bWallReady && !Player->Combination.Preview);
   Settle(FistR,Select,.4f);
-  TestTrue(TEXT("Unmatched pair only shows individual signs"),Color(0).R>.95 && Color(1).B>.95 &&
-      !Player->CastLinks[0]->IsVisible() && !Player->Combination.Preview);
+  TestTrue(TEXT("Fist and V select spear"),Ready(R::StoneSpear) && Player->CastLinks[0]->IsVisible());
   Settle(Select,DownR,.1f);
   TestFalse(TEXT("Short transition ignored"),Ready(R::StoneWave));
-  Settle(Select,DownR,.3f);
+  Settle(Select,DownR,.5f);
   TestTrue(TEXT("Stable pair shows energy and outer rings"),Ready(R::StoneWave) &&
       Player->CastLinks[0]->IsVisible() && Player->CastLinks[1]->IsVisible() &&
       Player->CastRings[2]->IsVisible() && Color(2).Equals(Color(3)) && Color(2).B>.95);
@@ -239,6 +247,55 @@ bool FRingTest::RunTest(const FString&)
     TestTrue(TEXT("Regular cover footprint"),It->GetActorScale3D().Equals(FVector::OneVector));
     It->Destroy();
   }
+  // Deliberately open the punching hand early, while still well above the floor.
+  // A sustained palm pair would normally replace Counter Wall with Great Wall.
+  for (int32 Side=0; Side<2; ++Side)
+  {
+    Clap();
+    Settle(Side==0 ? FistL : DownL,Side==0 ? DownR : FistR);
+    const auto Lower=[&](double Height,Pose Sign,bool HidePartner)
+    {
+      const Input Moving=Hand(FVector(65,Side==0 ? -25 : 25,Height),Sign);
+      const Input Other=HidePartner ? Input{} : (Side==0 ? DownR : DownL);
+      Step(Side==0 ? Moving : Other,Side==0 ? Other : Moving,.02f);
+    };
+    for (int32 I=1; I<=80; ++I)
+      Lower(100.-1.15*I,I<10 ? Pose::Break : Pose::Create,I>51 && I<74);
+    TestTrue(TEXT("Slow reach retains the original sign and wall despite occlusion"),
+        Ready(R::CounterWall) && Color(Side).R>.95 && Color(Side).G<.1);
+    Lower(1.,Pose::Create,false);
+    TestEqual(TEXT("One wall on actual floor contact"),Count(AAlchemyWall::StaticClass()),1);
+    for (TActorIterator<AAlchemyWall> It(World); It; ++It)
+    {
+      TestTrue(TEXT("Opening the hand during descent never casts Great Wall"),It->GetActorScale3D().Equals(FVector::OneVector));
+      It->Destroy();
+    }
+  }
+  const Input Low=Hand(FVector(45,25,36),Pose::Create);
+  Clap();
+  Settle(DownL,FistR);
+  const float InnerBase=Glow(0), OuterBase=Glow(2);
+  Settle(DownL,Low,.9f);
+  for (int32 I=0; I<2; ++I)
+    TestTrue(TEXT("Both hands glow throughout floor hold"),Glow(I)>InnerBase && Glow(I+2)>OuterBase);
+  TestTrue(TEXT("Counter survives pause near floor"),Ready(R::CounterWall));
+  Settle(DownL,DownR,.6f);
+  TestTrue(TEXT("Lifting the hand allows a new recipe"),Ready(R::GreatWall));
+  Clap();
+  Settle(DownL,FistR);
+  Settle(DownL,Low,1.f);
+  const float FloorBright=Glow(0);
+  Settle(DownL,Low,.55f);
+  TestTrue(TEXT("Floor glow eases down before expiry"),Ready(R::CounterWall) && Glow(0)>InnerBase && Glow(0)<FloorBright);
+  Settle(DownL,Low,.95f);
+  TestTrue(TEXT("Glow clears after expiry"),FMath::IsNearlyEqual(Glow(0),InnerBase) && FMath::IsNearlyEqual(Glow(2),OuterBase));
+  TestTrue(TEXT("A stationary low hand can reselect after expiry"),Ready(R::GreatWall));
+  Clap();
+  Settle(DownL,FistR);
+  Settle(DownL,Low,.35f);
+  Settle(Point,Low,.4f);
+  TestFalse(TEXT("Point still cancels a reach"),Player->bWallReady);
+  TestEqual(TEXT("No cast on timeout or lift"),Count(AAlchemyWall::StaticClass()),0);
   TestTrue(TEXT("Floor survives"),Floor->IsQueryCollisionEnabled());
   const Pose Three=Player->ReadPose(FVector4(1.1,1.1,1.,.48));
   TestTrue(TEXT("Index middle ring selects prison"),Three==Pose::Prison);
@@ -302,8 +359,24 @@ bool FRingTest::RunTest(const FString&)
   TestTrue(TEXT("Clapping again clears recipe and stays armed"),Player->bWallReady && !Player->Combination.Preview);
   Settle(Select,DownR);
   const int32 Breaks=Count(AAlchemyBreak::StaticClass());
-  Step(Select,WallPalm,.014f);
-  TestTrue(TEXT("Right palm casts left-selected attack immediately"),Count(AWallSpike::StaticClass())>0);
+  Settle(Hand(FVector(45,-49,115),Pose::Create),DownR,.8f);
+  for (int32 I=0; I<2; ++I)
+    TestTrue(TEXT("Both hands glow throughout wall hold"),Glow(I)>InnerBase && Glow(I+2)>OuterBase);
+  const float WallBright=Glow(3);
+  Settle(Hand(FVector(45,-49,115),Pose::Create),DownR,.75f);
+  TestTrue(TEXT("Wall glow eases down before expiry"),Glow(3)>OuterBase && Glow(3)<WallBright);
+  TestTrue(TEXT("Wall reach retains the mixed pair"),Ready(R::StoneWave));
+  Settle(Hand(Select.Palm,Pose::Create),DownR,.65f);
+  TestTrue(TEXT("Withdrawal clears glow"),FMath::IsNearlyEqual(Glow(1),InnerBase) && FMath::IsNearlyEqual(Glow(3),OuterBase));
+  TestTrue(TEXT("Withdrawing from the wall allows reselection"),Ready(R::GreatWall));
+  Clap();
+  Settle(Select,DownR);
+  for (int32 I=1; I<=70; ++I)
+    Step(Hand(FVector(45,-25.-.5*I,115),I<24 ? Pose::Attack : Pose::Create),
+         I>30 && I<55 ? Input{} : DownR,.02f);
+  TestTrue(TEXT("Slow wall reach survives hand opening and missing partner"),Ready(R::StoneWave));
+  Step(WallPalm,DownR,.02f);
+  TestTrue(TEXT("Open palm casts the retained wall attack"),Count(AWallSpike::StaticClass())>0);
   TestEqual(TEXT("No cover instead of attack"),Count(AAlchemyWall::StaticClass()),0);
   TestEqual(TEXT("No dismantling"),Count(AAlchemyBreak::StaticClass()),Breaks);
   TestTrue(TEXT("Cast spent once"),!Player->bWallReady && !Player->Combination.Preview);
@@ -361,7 +434,6 @@ bool FRingTest::RunTest(const FString&)
   Player->Sentries.Reset();
   Shooter->Destroy();
   Runner->Destroy();
-  Side->Destroy();
   auto* Enemy=World->SpawnActor<AFireSentry>(FVector(600,0,135),FRotator::ZeroRotator);
   Clap();
   Settle(DownL,Select);
@@ -372,6 +444,49 @@ bool FRingTest::RunTest(const FString&)
   TestEqual(TEXT("Pillars never make cover wall"),Count(AAlchemyWall::StaticClass()),0);
   for (TActorIterator<AWallSpike> It(World); It; ++It) It->Destroy();
   Enemy->Destroy();
+  const auto CheckStrike=[&](Pose A,Pose B,R Spell,bool Wall=false)
+  {
+    auto* First=World->SpawnActor<AFireSentry>(FVector(480,0,135),FRotator::ZeroRotator);
+    auto* Second=World->SpawnActor<AFireSentry>(FVector(810,0,135),FRotator::ZeroRotator);
+    auto* Behind=World->SpawnActor<AFireSentry>(FVector(-210,0,135),FRotator::ZeroRotator);
+    Clap();
+    const Input Left=Hand(DownL.Palm,A);
+    Settle(Left,Hand(DownR.Palm,B));
+    TestTrue(TEXT("New pair confirmed"),Ready(Spell));
+    if (Wall)
+    {
+      Settle(Hand(FVector(45,-48,115),Pose::Create),Hand(DownR.Palm,Pose::Create),.8f);
+      TestTrue(TEXT("Wall reach preserves the technique"),Ready(Spell));
+      Step(WallPalm,DownR);
+    }
+    else Step(Left,Hand(Open.Palm,B));
+    const bool Group=Spell==R::GrandPrison;
+    TestEqual(TEXT("Expected strike sites"),Count(AStoneTechnique::StaticClass()),Group ? 2 : 1);
+    TestFalse(TEXT("No premature impact"),First->IsDefeated());
+    for (TActorIterator<AStoneTechnique> It(World); It; ++It)
+    {
+      TestTrue(TEXT("Technique audio loaded"),It->HasAudio());
+      for (int32 J=0; J<60 && IsValid(*It); ++J) It->Tick(.02f);
+    }
+    TestEqual(TEXT("Short-lived visuals expire"),Count(AStoneTechnique::StaticClass()),0);
+    TestTrue(TEXT("Primary target struck"),Group ? First->IsImprisoned() : First->IsDefeated());
+    TestTrue(TEXT("Only spear and grand prison reach second enemy"),Group ? Second->IsImprisoned() :
+        Second->IsDefeated()==(Spell==R::StoneSpear && !Wall));
+    TestFalse(TEXT("Rear target untouched"),Behind->IsImprisoned() || Behind->IsDefeated());
+    for (TActorIterator<AStonePrison> It(World); It; ++It) It->Destroy();
+    First->Destroy();
+    Second->Destroy();
+    Behind->Destroy();
+  };
+  CheckStrike(Pose::Attack,Pose::Break,R::StoneSpear);
+  CheckStrike(Three,Pose::Break,R::StoneGolem);
+  CheckStrike(Three,Pose::Attack,R::StoneGuillotine);
+  CheckStrike(Three,Three,R::GrandPrison);
+  CheckStrike(Pose::Break,Pose::Attack,R::StoneSpear,true);
+  CheckStrike(Pose::Break,Three,R::StoneGolem,true);
+  CheckStrike(Pose::Attack,Three,R::StoneGuillotine,true);
+  CheckStrike(Three,Three,R::GrandPrison,true);
+  Side->Destroy();
   auto* NearEnemy=World->SpawnActor<AFireSentry>(FVector(360,0,135),FRotator::ZeroRotator);
   auto* FarEnemy=World->SpawnActor<AFireSentry>(FVector(800,0,135),FRotator::ZeroRotator);
   Clap();

@@ -14,6 +14,7 @@
 #include "SnapFireball.h"
 #include "WallSpike.h"
 #include "StonePrison.h"
+#include "StoneTechnique.h"
 #include "WristPouch.h"
 
 namespace
@@ -74,6 +75,8 @@ void AIsdkSamplePawnClass::ClearWave()
   for (TActorIterator<AWallSpike> It(GetWorld()); It; ++It)
     if (It->GetOwner()==this) It->Destroy();
   for (TActorIterator<AStonePrison> It(GetWorld()); It; ++It)
+    if (It->GetOwner()==this) It->Destroy();
+  for (TActorIterator<AStoneTechnique> It(GetWorld()); It; ++It)
     if (It->GetOwner()==this) It->Destroy();
   ComboTime = 0.f;
   EndCast();

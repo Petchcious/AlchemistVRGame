@@ -4,7 +4,8 @@
 
 // Physical signs and their results are intentionally separate.
 enum class EAlchemyPose : uint8 { None, Create, Attack, Break, Point, Prison };
-enum class EAlchemyRecipe : uint8 { None, GreatWall, CounterWall, StoneWave, StonePrison, Earthquake, StoneForest };
+enum class EAlchemyRecipe : uint8 { None, GreatWall, CounterWall, StoneWave, StonePrison, Earthquake, StoneForest,
+  StoneSpear, StoneGolem, StoneGuillotine, GrandPrison };
 
 struct FAlchemyRecipe
 {
@@ -24,7 +25,11 @@ struct FAlchemyRecipe
       {P::Create,P::Attack,R::StoneWave,   TEXT("STONE WAVE"),   {.56f,.045f,1.f},false},
       {P::Create,P::Prison,R::StonePrison, TEXT("STONE PRISON"), {.025f,1.f,.29f},true},
       {P::Break, P::Break, R::Earthquake,  TEXT("EARTHQUAKE"),   {1.f,.105f,.02f},true},
-      {P::Attack,P::Attack,R::StoneForest, TEXT("STONE FOREST"), {1.f,.055f,.54f},true}
+      {P::Attack,P::Attack,R::StoneForest, TEXT("STONE FOREST"), {1.f,.055f,.54f},true},
+      {P::Break, P::Attack,R::StoneSpear, TEXT("STONE SPEAR"), {.02f,1.f,.95f},false},
+      {P::Break, P::Prison,R::StoneGolem, TEXT("STONE GOLEM"), {1.f,.34f,.025f},false},
+      {P::Attack,P::Prison,R::StoneGuillotine,TEXT("STONE GUILLOTINE"),{1.f,.025f,.11f},false},
+      {P::Prison,P::Prison,R::GrandPrison,TEXT("GRAND PRISON"),{.58f,1.f,.045f},false}
     };
     for (const auto& Recipe : Recipes)
       if ((Left==Recipe.A && Right==Recipe.B) || (Right==Recipe.A && Left==Recipe.B)) return &Recipe;
@@ -51,6 +56,39 @@ struct FSteadySign
     Blank=0.f;
     if (Seen!=Next) { Next=Seen; Age=0.f; }
     if ((Age+=Dt)>=Settle) Pose=Seen;
+  }
+};
+
+// Measured in world space so crouching and lowering the arm both count.
+// The baseline belongs to this particular recipe, not to the clap.
+struct FAlchemySurfaceReach
+{
+  FVector Start[2] = {};
+  FVector Normal = FVector::UpVector;
+  double Closest = 0.;
+  int32 Hand = INDEX_NONE;
+  float Elapsed = 0.f;
+  EAlchemyPose Poses[2] = {};
+
+  void Begin(int32 Side, FVector Palm, FVector Outward)
+  {
+    Hand=Side;
+    Normal=Outward;
+    Closest=FVector::DotProduct(Palm,Normal);
+    Elapsed=0.f;
+  }
+
+  bool Hold(FVector Palm, bool Tracked, float Dt, float Duration)
+  {
+    if (Hand==INDEX_NONE) return false;
+    Elapsed+=Dt;
+    if (Tracked)
+    {
+      const double Projection=FVector::DotProduct(Palm,Normal);
+      Closest=FMath::Min(Closest,Projection);
+      if (Projection>=Closest+14. || Projection>=FVector::DotProduct(Start[Hand],Normal)-4.) return false;
+    }
+    return Elapsed<=Duration;
   }
 };
 

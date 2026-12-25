@@ -27,6 +27,7 @@
 #include "HandCover.h"
 #include "GloveFX.h"
 #include "SnapFireball.h"
+#include "SnapBolt.h"
 #include "SnapBarrage.h"
 #include "AlchemyWall.h"
 #include "AlchemyBreak.h"
@@ -91,6 +92,7 @@ AIsdkSamplePawnClass::~AIsdkSamplePawnClass() = default;
 void AIsdkSamplePawnClass::BeginPlay()
 {
   Super::BeginPlay();
+  ASnapBolt::Warm(*GetWorld(), GetActorLocation());
   UIsdkConsoleParser::Init();
   UIsdkConsoleParser::RegisterListener(this);
 
@@ -411,6 +413,26 @@ bool AIsdkSamplePawnClass::TrySnap(FVector SnapLocation, bool bLeft)
     FHitResult Target;
     FVector Lump;
     FCollisionQueryParams Query(SCENE_QUERY_STAT(SnapSight), false, this);
+    // Follow the pinned torso rather than the defeated sentry's old root.
+    double BestDot=.94;
+    FVector PinAim=FVector::ZeroVector;
+    for (const auto& Entry : Sentries)
+    {
+      FVector Point;
+      if (!IsValid(Entry.Get()) || !Entry->GetPinnedSnapPoint(Point)) continue;
+      const double Score=FVector::DotProduct((Point-Eye).GetSafeNormal(),Aim.Vector());
+      if (Score<=BestDot || !GetWorld()->LineTraceSingleByChannel(Target,Eye,Point,ECC_Visibility,Query) ||
+          Target.GetActor()!=Entry.Get() ||
+          !GetWorld()->LineTraceSingleByChannel(Target,SnapLocation,Point,ECC_Visibility,Query) ||
+          Target.GetActor()!=Entry.Get()) continue;
+      BestDot=Score;
+      PinAim=Point-SnapLocation;
+    }
+    if (!PinAim.IsNearlyZero())
+    {
+      LaunchSnap(FTransform(PinAim.Rotation(),SnapLocation),bLeft,float(PinAim.Size()));
+      return true;
+    }
     // Keep explicit barrage marks first. Assist only visible airborne targets near gaze.
     for (auto& Entry : Sentries)
     {
@@ -520,7 +542,7 @@ void AIsdkSamplePawnClass::UpdateBarrage(float DeltaSeconds)
   Volley.RemoveAll([](const FVolleyShot& Shot) { return Shot.Delay <= 0.f; });
 }
 
-void AIsdkSamplePawnClass::LaunchSnap(const FTransform& Shot, bool bLeft)
+void AIsdkSamplePawnClass::LaunchSnap(const FTransform& Shot, bool bLeft, float PinDistance)
 {
   const double Now = GetWorld()->GetTimeSeconds();
   if (RecentSnap.IsValid() && bLeft != bPendingLeft && Now <= PendingUntil &&
@@ -533,6 +555,7 @@ void AIsdkSamplePawnClass::LaunchSnap(const FTransform& Shot, bool bLeft)
       ASnapFireball::StaticClass(), Shot, this, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn))
   {
     Spark->EnableSnapArc();
+    if (PinDistance>0.f) Spark->ExtendToPin(PinDistance);
     Spark->FinishSpawning(Shot);
     RecentSnap = Spark;
     PendingUntil = Now + .15;

@@ -8,6 +8,7 @@
 #include "GloveFX.h"
 #include "WallSpike.h"
 #include "StonePrison.h"
+#include "StoneTechnique.h"
 #include "VRMannequin.h"
 #include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -19,12 +20,19 @@
 
 namespace
 {
+constexpr float CastDeadline = 5.f;
 constexpr float CancelAt = .35f;
 constexpr float PointAt = .15f; // Shorter is a finger on its way to another sign.
 }
 
 static TAutoConsoleVariable<float> CVarRingHold(TEXT("Alchemy.RingHold"), 1.f,
     TEXT("How long signs are held before the casting rings change. 1: normal, 2: twice as long, 0.5: half."));
+
+static TAutoConsoleVariable<float> CVarWallReach(TEXT("Alchemy.WallReach"),1.8f,
+    TEXT("Seconds to keep the mixed recipe while reaching toward a wall (0 disables)."));
+
+static TAutoConsoleVariable<float> CVarFloorReach(TEXT("Alchemy.FloorReach"),1.8f,
+    TEXT("Seconds to keep the mixed recipe while lowering a hand to the floor (0 disables)."));
 
 AIsdkSamplePawnClass::ECastPose AIsdkSamplePawnClass::ReadPose(const FVector4& F, ECastPose Held)
 {
@@ -53,6 +61,7 @@ AIsdkSamplePawnClass::ECastPose AIsdkSamplePawnClass::ReadPose(const FVector4& F
 
 void AIsdkSamplePawnClass::InitCastRings()
 {
+  ReachSealSound = LoadObject<USoundBase>(nullptr,TEXT("/Game/Inventory/S_ReachSeal.S_ReachSeal"));
   CircleEquipSound = LoadObject<USoundBase>(nullptr,TEXT("/Game/Inventory/S_CircleEquip.S_CircleEquip"));
   CircleFizzleSound = LoadObject<USoundBase>(nullptr,TEXT("/Game/Inventory/S_CircleFizzle.S_CircleFizzle"));
   auto* Mesh = LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Plane.Plane"));
@@ -105,6 +114,16 @@ void AIsdkSamplePawnClass::ShowCombination(const FCastHand (&Hands)[2], FVector 
   if (CastRings.Num()!=4) return;
   const auto* Recipe=Combination.Preview;
   const float Pulse=RecipePulse/.16f;
+  // A brief lift settles into a steady glow while the confirmed pair is retained.
+  float ReachGlow=0.f;
+  if (Recipe && !bCancel && SurfaceReach.Hand!=INDEX_NONE)
+  {
+    const float Duration=FMath::Clamp((SurfaceReach.Normal.Z<.8 ? CVarWallReach : CVarFloorReach).GetValueOnGameThread(),0.f,4.f);
+    const float Remaining=FMath::Min(Duration-SurfaceReach.Elapsed,CastDeadline-CastTime);
+    const float FadeWindow=FMath::Clamp(Duration*.35f,.001f,.5f);
+    ReachGlow=(1.f+.45f*(1.f-FMath::SmoothStep(0.f,.22f,SurfaceReach.Elapsed))) *
+        FMath::SmoothStep(0.f,FadeWindow,Remaining);
+  }
   const float Shrink=bCancel ? FMath::SmoothStep(PointAt,CancelAt,FMath::Max(PointHold[0],PointHold[1])) : 0.f;
   for (int32 I=0; I<2; ++I)
   {
@@ -116,7 +135,7 @@ void AIsdkSamplePawnClass::ShowCombination(const FCastHand (&Hands)[2], FVector 
     Outer->SetVisibility(Seen && Recipe && !bCancel);
     if (!Seen) continue;
     FLinearColor Tint(.24f,.3f,.38f);
-    switch (Signs[I].Pose)
+    switch (SurfaceReach.Hand!=INDEX_NONE ? SurfaceReach.Poses[I] : Signs[I].Pose)
     {
       case ECastPose::Create: Tint={.02f,.52f,1.f}; break;
       case ECastPose::Attack: Tint={.63f,.04f,1.f}; break;
@@ -126,11 +145,11 @@ void AIsdkSamplePawnClass::ShowCombination(const FCastHand (&Hands)[2], FVector 
     }
     const FVector N=(Eye-H.Palm).GetSafeNormal(UE_SMALL_NUMBER,FVector::UpVector);
     const FQuat Face=FRotationMatrix::MakeFromZ(N).ToQuat();
-    TintSeal(Inner,bCancel ? FLinearColor::White : Tint,2.65f+Shrink);
+    TintSeal(Inner,bCancel ? FLinearColor::White : Tint,2.65f+Shrink+1.15f*ReachGlow);
     Inner->SetWorldTransform(FTransform(Face,H.Palm+N*3.,FVector(.155-.12*Shrink)));
     if (Outer->IsVisible())
     {
-      TintSeal(Outer,Recipe->Color,2.8f+Pulse*2.f);
+      TintSeal(Outer,Recipe->Color,2.8f+Pulse*2.f+1.9f*ReachGlow);
       const FQuat Spin(N,(I ? -1. : 1.)*CastTime*.96);
       Outer->SetWorldTransform(FTransform(Spin*Face,H.Palm+N*2.6,FVector(.235+.045*Pulse)));
     }
@@ -173,6 +192,7 @@ void AIsdkSamplePawnClass::EndCast()
   bSampledPalm[0]=bSampledPalm[1]=false;
   CastTime=RecipePulse=ReachTime=ComboHold=0.f;
   Combination={};
+  SurfaceReach={};
   DisplayedRecipe=nullptr;
   for (auto& Ring : CastRings) Ring->SetVisibility(false);
   for (auto& Link : CastLinks) Link->SetVisibility(false);
@@ -280,6 +300,11 @@ bool AIsdkSamplePawnClass::ExecuteRecipe(const FAlchemyRecipe& Recipe, const FHi
     case R::StonePrison:
       return AWallSpike::CastFrom(*this,Hit,Eye,Look,Recipe.Spell==R::StonePrison)!=nullptr;
     case R::StoneForest: return AWallSpike::CastForest(*this,Hit,Eye,Look);
+    case R::StoneSpear:
+    case R::StoneGolem:
+    case R::StoneGuillotine:
+    case R::GrandPrison:
+      return AStoneTechnique::CastAt(*this,Recipe,Hit,Eye,Look);
     case R::Earthquake:
     {
       auto* Wave=GetWorld()->SpawnActor<AFinisherWave>(Hit.ImpactPoint+Hit.ImpactNormal*2.,
@@ -343,7 +368,7 @@ void AIsdkSamplePawnClass::ProcessCasting(const FCastHand (&Hands)[2], float Dt)
   }
   ComboTime=0.f;
   CastTime+=Dt;
-  if (CastTime>=5.f) { EndCast(); return; }
+  if (CastTime>=CastDeadline) { EndCast(); return; }
   if (bPalmsTogether) return;
   if (TouchPreview) TouchPreview->SetVisibility(false);
   for (int32 I=0; I<2; ++I)
@@ -355,7 +380,10 @@ void AIsdkSamplePawnClass::ProcessCasting(const FCastHand (&Hands)[2], float Dt)
   const int32 Pointer=PointHold[0]>PointHold[1] ? 0 : 1;
   if (PointHold[Pointer]>=PointAt)
   {
-    Combination={};
+    // Keep a floor reach through a transient pointing pose. A deliberate
+    // cancel still wins and cannot cast anything during its countdown.
+    if (SurfaceReach.Hand==INDEX_NONE) Combination={};
+    else SurfaceReach.Elapsed+=Dt;
     ReachTime=0.f;
     bSampledPalm[0]=bSampledPalm[1]=false;
     ShowCombination(Hands,View,true);
@@ -371,42 +399,98 @@ void AIsdkSamplePawnClass::ProcessCasting(const FCastHand (&Hands)[2], float Dt)
   }
 
   FCollisionQueryParams Query(SCENE_QUERY_STAT(AlchemyTouch),false,this);
+  auto ValidSurface=[&](const FHitResult& Hit,const FAlchemyRecipe* ForRecipe)
+  {
+    if (!Hit.GetComponent() || Hit.bStartPenetrating || Hit.ImpactNormal.Z<-.3 ||
+        Hit.GetComponent()->IsSimulatingPhysics() || Cast<AFireSentry>(Hit.GetActor()) ||
+        Cast<AStonePrison>(Hit.GetActor()) || Cast<AWallSpike>(Hit.GetActor())) return false;
+    if (ForRecipe->bFloorOnly && Hit.ImpactNormal.Z<.8) return false;
+    if (const auto* Wall=Cast<AAlchemyWall>(Hit.GetActor()))
+      return ForRecipe->Spell==EAlchemyRecipe::CounterWall && Wall->IsFullyRaised();
+    return true;
+  };
+  const bool WasHolding=SurfaceReach.Hand!=INDEX_NONE;
+  const float WallKeep=FMath::Clamp(CVarWallReach.GetValueOnGameThread(),0.f,4.f);
+  const float Keep=FMath::Clamp(CVarFloorReach.GetValueOnGameThread(),0.f,4.f);
+  const auto* Old=Combination.Preview;
   ReachTime=FMath::Max(0.f,ReachTime-Dt);
   for (int32 I=0; I<2; ++I)
   {
     const auto& H=Hands[I];
     const FVector Travel=H.Palm-PreviousPalmsCast[I];
+    if (Old && !Old->bFloorOnly && WallKeep>0.f && SurfaceReach.Hand==INDEX_NONE && H.Tracked && bSampledPalm[I])
+    {
+      const FVector Delta=H.Palm-SurfaceReach.Start[I];
+      if (Delta.SizeSquared2D()>=100. && FVector::DotProduct(Travel.GetSafeNormal2D(),Delta)>0.)
+      {
+        const FVector Axis=Delta.GetSafeNormal2D();
+        FHitResult Wall;
+        if (GetWorld()->LineTraceSingleByChannel(Wall,H.Palm-Axis*6.,H.Palm+Axis*110.,ECC_Visibility,Query) &&
+            FMath::Abs(Wall.ImpactNormal.Z)<.3 && ValidSurface(Wall,Old) &&
+            FVector::DotProduct(Delta,Wall.ImpactNormal)<=-10. && FVector::DotProduct(Travel,Wall.ImpactNormal)<0.)
+          SurfaceReach.Begin(I,H.Palm,Wall.ImpactNormal);
+      }
+    }
+    if (Old && Keep>0.f && SurfaceReach.Hand==INDEX_NONE && H.Tracked && bSampledPalm[I])
+    {
+      // A single small tracking jump is not a reach. Slow continuous descent
+      // counts even before the last 48 cm and even if the fingers changed first.
+      const double Drop=SurfaceReach.Start[I].Z-H.Palm.Z;
+      if (Drop>=10. && Travel.Z<0. && (Drop+Travel.Z>=2. || Drop>=20.))
+      {
+        FHitResult Ground;
+        if (GetWorld()->LineTraceSingleByChannel(Ground,H.Palm+FVector(0,0,5),H.Palm-FVector(0,0,185),
+            ECC_Visibility,Query) && Ground.ImpactNormal.Z>=.8 && !Cast<AFireSentry>(Ground.GetActor()) &&
+            !Cast<AAlchemyWall>(Ground.GetActor()) && !Cast<AWallSpike>(Ground.GetActor()) &&
+            !Cast<AStonePrison>(Ground.GetActor()))
+          SurfaceReach.Begin(I,H.Palm,FVector::UpVector);
+      }
+    }
     if (H.Tracked && bSampledPalm[I] && Dt>0.f && Dt<.1f && Travel.Size()>Dt*60. &&
         GetWorld()->LineTraceTestByChannel(H.Palm-Travel,H.Palm+Travel.GetSafeNormal()*48.,ECC_Visibility,Query))
       ReachTime=.1f;
     PreviousPalmsCast[I]=H.Palm;
     bSampledPalm[I]=H.Tracked;
   }
-  const auto* Old=Combination.Preview;
-  Combination.Update(Pair,Both,ReachTime>0.f,Dt,Hold);
+  if (SurfaceReach.Hand!=INDEX_NONE)
+  {
+    const auto& Reaching=Hands[SurfaceReach.Hand];
+    if (!SurfaceReach.Hold(Reaching.Palm,Reaching.Tracked,Dt,SurfaceReach.Normal.Z<.8 ? WallKeep : Keep))
+    {
+      // Rebase after withdrawing or expiry so holding still cannot renew the timer.
+      SurfaceReach.Hand=INDEX_NONE;
+      for (int32 I=0; I<2; ++I) SurfaceReach.Start[I]=Hands[I].Palm;
+      ReachTime=0.f;
+    }
+  }
+  const bool KeepSurface=SurfaceReach.Hand!=INDEX_NONE;
+  if (KeepSurface && !WasHolding && ReachSealSound)
+    UGameplayStatics::PlaySound2D(this,ReachSealSound,.8f);
+  // Keep the confirmed pair, not a partial change that was settling during the reach.
+  if (KeepSurface && (Hands[0].Tracked || Hands[1].Tracked))
+    Combination.Update(Old,true,false,Dt,Hold);
+  else
+    Combination.Update(Pair,Both,ReachTime>0.f,Dt,Hold);
   const auto* Recipe=Combination.Preview;
+  if (Recipe!=Old)
+  {
+    SurfaceReach={};
+    for (int32 I=0; I<2; ++I) SurfaceReach.Start[I]=Hands[I].Palm;
+  }
+  if (Recipe && Recipe==Pair && SurfaceReach.Hand==INDEX_NONE)
+    for (int32 I=0; I<2; ++I) SurfaceReach.Poses[I]=Signs[I].Pose;
   if (Recipe && Recipe!=Old)
   {
     RecipePulse=.16f;
     if (CircleEquipSound) UGameplayStatics::PlaySoundAtLocation(this,CircleEquipSound,Mid,.48f,1.2f);
   }
   ShowCombination(Hands,View,false);
-  if (!Recipe || (Both && Pair!=Recipe && !Combination.bReaching)) return;
-  auto ValidSurface=[&](const FHitResult& Hit)
-  {
-    if (!Hit.GetComponent() || Hit.bStartPenetrating || Hit.ImpactNormal.Z<-.3 ||
-        Hit.GetComponent()->IsSimulatingPhysics() || Cast<AFireSentry>(Hit.GetActor()) ||
-        Cast<AStonePrison>(Hit.GetActor()) || Cast<AWallSpike>(Hit.GetActor())) return false;
-    if (Recipe->bFloorOnly && Hit.ImpactNormal.Z<.8) return false;
-    if (const auto* Wall=Cast<AAlchemyWall>(Hit.GetActor()))
-      return Recipe->Spell==EAlchemyRecipe::CounterWall && Wall->IsFullyRaised();
-    return true;
-  };
+  if (!Recipe || (Both && Pair!=Recipe && !Combination.bReaching && !KeepSurface)) return;
   double Best=32.;
   for (int32 I=0; I<2; ++I)
   {
     const auto& H=Hands[I];
-    if (!H.Tracked || Signs[I].Pose==ECastPose::None) continue;
+    if (!H.Tracked || (Signs[I].Pose==ECastPose::None && SurfaceReach.Hand!=I)) continue;
     const bool Fist=H.Pose==ECastPose::Break;
     const FVector Points[]={Fist ? H.Knuckle : H.Index,H.Middle,H.Palm};
     for (const FVector& Point : Points)
@@ -414,7 +498,7 @@ void AIsdkSamplePawnClass::ProcessCasting(const FCastHand (&Hands)[2], float Dt)
       const FVector Start=Point+(View-Point).GetSafeNormal()*20.;
       FHitResult Hit;
       if (!GetWorld()->SweepSingleByChannel(Hit,Start,Point,FQuat::Identity,ECC_Visibility,
-          FCollisionShape::MakeSphere(Fist ? 6.f : 4.f),Query) || !ValidSurface(Hit)) continue;
+          FCollisionShape::MakeSphere(Fist ? 6.f : 4.f),Query) || !ValidSurface(Hit,Recipe)) continue;
       const FRotator Face=Camera ? Camera->GetComponentRotation() : GetViewRotation();
       const FVector Look=FRotator(0,Face.Yaw,0).Vector();
       if (!ExecuteRecipe(*Recipe,Hit,View,Look) && CircleFizzleSound)
@@ -427,7 +511,7 @@ void AIsdkSamplePawnClass::ProcessCasting(const FCastHand (&Hands)[2], float Dt)
     {
       FHitResult Hit;
       if (!GetWorld()->LineTraceSingleByChannel(Hit,H.Palm,H.Palm+Direction*Best,ECC_Visibility,Query) ||
-          !ValidSurface(Hit)) continue;
+          !ValidSurface(Hit,Recipe)) continue;
       Best=Hit.Distance;
       TouchPreview->SetVisibility(true);
       TintSeal(TouchPreview,Recipe->Color,1.7f);
